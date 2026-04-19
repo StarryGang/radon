@@ -3,6 +3,7 @@ package radon.auth;
 import radon.auth.device.DeviceIdentityService;
 import radon.auth.hwid.HWIDService;
 import radon.auth.model.ApiEnvelope;
+import radon.auth.model.AuthChallengeData;
 import radon.auth.model.AuthResult;
 import radon.auth.model.AuthState;
 import radon.auth.model.DeviceIdentity;
@@ -36,6 +37,7 @@ public final class AuthService {
     private static final long HEARTBEAT_INTERVAL_MS = Duration.ofSeconds(45).toMillis();
     private static final long HEARTBEAT_RETRY_MS = Duration.ofSeconds(15).toMillis();
     private static final long HEARTBEAT_GRACE_MS = Duration.ofMinutes(2).toMillis();
+    private static final long HARD_VALIDATION_GRACE_MS = Duration.ofSeconds(90).toMillis();
     private static final int MAX_HARD_VALIDATION_FAILURES = 3;
     private static volatile AuthService instance;
 
@@ -56,15 +58,18 @@ public final class AuthService {
     private final Set<String> unlockedFeatures = new HashSet<>();
     private final AtomicBoolean warningPending = new AtomicBoolean(false);
     private final AtomicBoolean exitScheduled = new AtomicBoolean(false);
+    private final AtomicBoolean activationInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean challengeMode = new AtomicBoolean(false);
     private final AtomicBoolean validationInFlight = new AtomicBoolean(false);
     private final AtomicInteger hardValidationFailures = new AtomicInteger(0);
     private final AtomicLong exitAtMillis = new AtomicLong(-1L);
+    private final AtomicLong firstHardValidationAt = new AtomicLong(0L);
     private final AtomicLong nextHeartbeatAt = new AtomicLong(0L);
     private final AtomicLong lastSuccessfulValidationAt = new AtomicLong(0L);
 
     private AuthService(Path runDirectory, String apiBaseUrl) {
         this.hwidService = new HWIDService();
-        this.storageService = new SecureStorageService(runDirectory, hwidService.buildMachineSeed());
+        this.storageService = new SecureStorageService(runDirectory, hwidService.buildStorageSeed(), hwidService.buildMachineSeed());
         this.deviceIdentityService = new DeviceIdentityService(storageService);
         this.apiClient = new AuthApiClient(apiBaseUrl);
         this.executor = Executors.newSingleThreadExecutor(runnable -> {
@@ -105,7 +110,18 @@ public final class AuthService {
     }
 
     public CompletableFuture<AuthResult> activateAsync(String licenseKey) {
-        return CompletableFuture.supplyAsync(() -> activateBlocking(licenseKey), executor);
+        if (!activationInFlight.compareAndSet(false, true)) {
+            statusMessage.set("Activation already in progress...");
+            return CompletableFuture.completedFuture(AuthResult.error(AuthState.SERVER_ERROR, "Activation already in progress"));
+        }
+
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return activateBlocking(licenseKey);
+            } finally {
+                activationInFlight.set(false);
+            }
+        }, executor);
     }
 
     public LaunchAuthState getLaunchState() {
@@ -228,6 +244,43 @@ public final class AuthService {
         return "Monthly - " + remainingDays + "d left";
     }
 
+    public String getRememberedUsername() {
+        UserData userData = authenticatedUser.get();
+        if (userData != null && userData.username() != null && !userData.username().isBlank()) {
+            return userData.username();
+        }
+
+        LocalAuthState persisted = localState.get();
+        if (persisted != null && persisted.username() != null) {
+            return persisted.username().trim();
+        }
+        return "";
+    }
+
+    public String getRememberedPlanLabel() {
+        UserData userData = authenticatedUser.get();
+        if (userData != null) {
+            return getPlanLabel();
+        }
+
+        LocalAuthState persisted = localState.get();
+        if (persisted == null || persisted.keyType() == null || persisted.keyType().isBlank()) {
+            return "";
+        }
+
+        if ("LIFETIME".equalsIgnoreCase(persisted.keyType())) {
+            return "Lifetime";
+        }
+
+        if (persisted.expiry() == null) {
+            return "Monthly";
+        }
+
+        long remainingMs = persisted.expiry() - System.currentTimeMillis();
+        long remainingDays = Math.max(0L, (long) Math.ceil(remainingMs / 86_400_000.0D));
+        return "Monthly - " + remainingDays + "d left";
+    }
+
     private LaunchAuthState bootstrapBlocking() {
         try {
             launchState.set(LaunchAuthState.CHECKING);
@@ -245,28 +298,25 @@ public final class AuthService {
 
             String salt = statusEnvelope.data().salt();
             serverSalt.set(salt);
+            challengeMode.set(isChallengeRequired(statusEnvelope.data()));
             LocalAuthState persisted = storageService.readState();
             localState.set(persisted);
 
             statusMessage.set("Generating device fingerprint...");
             HWIDResult hwidResult = hwidService.generate(salt);
-            if (persisted.salt() != null
+            boolean localHwidChanged = persisted.salt() != null
                 && persisted.salt().equals(salt)
                 && persisted.encryptedHwid() != null
                 && !persisted.encryptedHwid().isBlank()
-                && !persisted.encryptedHwid().equals(hwidResult.hwid())) {
-                clearAuthState("HWID mismatch - contact support");
-                launchState.set(LaunchAuthState.AUTH_REQUIRED);
-                return launchState.get();
+                && !persisted.encryptedHwid().equals(hwidResult.hwid());
+            if (localHwidChanged) {
+                statusMessage.set("Verifying saved device session...");
+                storageService.appendLog("HWID_RECHECK|" + System.currentTimeMillis());
             }
 
             statusMessage.set("Checking saved session...");
             if (persisted.token() != null && !persisted.token().isBlank()) {
-                long timestamp = System.currentTimeMillis();
-                String proof = deviceIdentityService.signValidationProof(identity, persisted.token(), hwidResult.hwid(), timestamp);
-                ValidationResult validation = unwrapValidation(
-                    apiClient.validate(persisted.token(), hwidResult.hwid(), identity.deviceId(), proof, timestamp).join()
-                );
+                ValidationResult validation = validateSession(persisted, hwidResult, identity);
                 if (validation.valid()) {
                     return onValidationSuccess(validation, persisted, hwidResult);
                 }
@@ -309,11 +359,7 @@ public final class AuthService {
             }
 
             HWIDResult hwidResult = hwidService.generate(salt);
-            long timestamp = System.currentTimeMillis();
-            String proof = deviceIdentityService.signValidationProof(identity, persisted.token(), hwidResult.hwid(), timestamp);
-            ValidationResult validation = unwrapValidation(
-                apiClient.validate(persisted.token(), hwidResult.hwid(), identity.deviceId(), proof, timestamp).join()
-            );
+            ValidationResult validation = validateSession(persisted, hwidResult, identity);
 
             if (validation.valid()) {
                 onValidationSuccess(validation, persisted, hwidResult);
@@ -365,6 +411,7 @@ public final class AuthService {
         localState.set(refreshed);
         queueExpiryWarningIfNeeded(userData);
         hardValidationFailures.set(0);
+        firstHardValidationAt.set(0L);
         markAuthenticated("Authenticated successfully");
         statusMessage.set(userData.keyType() == KeyType.LIFETIME ? "Authenticated - Lifetime" : "Authenticated successfully");
         return launchState.get();
@@ -390,20 +437,11 @@ public final class AuthService {
 
             DeviceIdentity identity = getOrCreateDeviceIdentity();
             serverSalt.set(statusEnvelope.data().salt());
+            challengeMode.set(isChallengeRequired(statusEnvelope.data()));
             statusMessage.set("Generating device fingerprint...");
             HWIDResult hwidResult = hwidService.generate(statusEnvelope.data().salt());
-            long timestamp = System.currentTimeMillis();
-            String proof = deviceIdentityService.signActivationProof(identity, trimmedKey, hwidResult.hwid(), timestamp);
             statusMessage.set("Checking license...");
-
-            ApiEnvelope<AuthResult> envelope = apiClient.activate(
-                trimmedKey,
-                hwidResult.hwid(),
-                identity.deviceId(),
-                identity.publicKey(),
-                proof,
-                timestamp
-            ).join();
+            ApiEnvelope<AuthResult> envelope = activateAgainstServer(trimmedKey, hwidResult, identity);
             AuthResult result = envelope.data() == null
                 ? AuthResult.error(AuthState.SERVER_ERROR, firstNonBlank(envelope.error(), "Activation failed"))
                 : envelope.data();
@@ -429,16 +467,17 @@ public final class AuthService {
                 localState.set(persisted);
                 queueExpiryWarningIfNeeded(result.user());
                 hardValidationFailures.set(0);
+                firstHardValidationAt.set(0L);
                 markAuthenticated("Activation successful");
                 statusMessage.set(result.user().keyType() == KeyType.LIFETIME ? "Authenticated - Lifetime" : "Activation successful");
                 return result;
             }
 
-            storageService.appendLog(System.currentTimeMillis() + "|" + result.state().name() + "|" + hwidResult.hwid() + "|" + trimmedKey);
+            storageService.appendLog(System.currentTimeMillis() + "|" + result.state().name() + "|" + hwidResult.hwid() + "|" + maskLicenseKey(trimmedKey));
 
             if (result.state() == AuthState.INVALID_KEY || result.state() == AuthState.ALREADY_REDEEMED) {
                 HashMap<String, Object> payload = new HashMap<>();
-                payload.put("key_attempted", trimmedKey);
+                payload.put("key_attempted", maskLicenseKey(trimmedKey));
                 payload.put("hwid", hwidResult.hwid());
                 payload.put("ip", "");
                 payload.put("timestamp", System.currentTimeMillis());
@@ -477,6 +516,96 @@ public final class AuthService {
             return envelope.data();
         }
         return ValidationResult.invalid(firstNonBlank(envelope.code(), envelope.error(), "INVALID"));
+    }
+
+    private ValidationResult validateSession(LocalAuthState persisted, HWIDResult hwidResult, DeviceIdentity identity) {
+        long timestamp = System.currentTimeMillis();
+        if (challengeMode.get()) {
+            AuthChallengeData challenge = requestChallenge("VALIDATE", identity.deviceId());
+            if (challenge == null) {
+                return ValidationResult.invalid("NETWORK_ERROR");
+            }
+
+            String proof = deviceIdentityService.signValidationProof(
+                identity,
+                persisted.token(),
+                hwidResult.hwid(),
+                timestamp,
+                challenge.challengeId(),
+                challenge.challenge()
+            );
+            return unwrapValidation(
+                apiClient.validate(
+                    persisted.token(),
+                    hwidResult.hwid(),
+                    identity.deviceId(),
+                    challenge.challengeId(),
+                    challenge.challenge(),
+                    proof,
+                    timestamp
+                ).join()
+            );
+        }
+
+        String proof = deviceIdentityService.signValidationProof(identity, persisted.token(), hwidResult.hwid(), timestamp);
+        return unwrapValidation(apiClient.validate(persisted.token(), hwidResult.hwid(), identity.deviceId(), proof, timestamp).join());
+    }
+
+    private ApiEnvelope<AuthResult> activateAgainstServer(String trimmedKey, HWIDResult hwidResult, DeviceIdentity identity) {
+        long timestamp = System.currentTimeMillis();
+        if (challengeMode.get()) {
+            AuthChallengeData challenge = requestChallenge("ACTIVATE", identity.deviceId());
+            if (challenge == null) {
+                return new ApiEnvelope<>(false, null, "Unable to reach auth service", "NETWORK_ERROR", System.currentTimeMillis());
+            }
+
+            String proof = deviceIdentityService.signActivationProof(
+                identity,
+                trimmedKey,
+                hwidResult.hwid(),
+                timestamp,
+                challenge.challengeId(),
+                challenge.challenge()
+            );
+            return apiClient.activate(
+                trimmedKey,
+                hwidResult.hwid(),
+                identity.deviceId(),
+                identity.publicKey(),
+                challenge.challengeId(),
+                challenge.challenge(),
+                proof,
+                timestamp
+            ).join();
+        }
+
+        String proof = deviceIdentityService.signActivationProof(identity, trimmedKey, hwidResult.hwid(), timestamp);
+        return apiClient.activate(
+            trimmedKey,
+            hwidResult.hwid(),
+            identity.deviceId(),
+            identity.publicKey(),
+            proof,
+            timestamp
+        ).join();
+    }
+
+    private AuthChallengeData requestChallenge(String action, String deviceId) {
+        try {
+            ApiEnvelope<AuthChallengeData> envelope = apiClient.requestChallenge(action, deviceId).join();
+            if (envelope != null && envelope.success() && envelope.data() != null
+                && envelope.data().challengeId() != null && !envelope.data().challengeId().isBlank()
+                && envelope.data().challenge() != null && !envelope.data().challenge().isBlank()) {
+                return envelope.data();
+            }
+        } catch (Exception exception) {
+            storageService.appendLog("CHALLENGE_ERROR|" + exception.getClass().getSimpleName());
+        }
+        return null;
+    }
+
+    private boolean isChallengeRequired(StatusData statusData) {
+        return statusData != null && Boolean.TRUE.equals(statusData.challengeRequired());
     }
 
     private void queueExpiryWarningIfNeeded(UserData userData) {
@@ -554,6 +683,7 @@ public final class AuthService {
         nextHeartbeatAt.set(0L);
         lastSuccessfulValidationAt.set(0L);
         hardValidationFailures.set(0);
+        firstHardValidationAt.set(0L);
         statusMessage.set(message);
     }
 
@@ -569,6 +699,7 @@ public final class AuthService {
         }
 
         serverSalt.set(statusEnvelope.data().salt());
+        challengeMode.set(isChallengeRequired(statusEnvelope.data()));
         return serverSalt.get();
     }
 
@@ -589,10 +720,26 @@ public final class AuthService {
     }
 
     private void handleHardValidationFailure(String reason) {
+        String normalized = reason == null ? "" : reason.toUpperCase(Locale.ROOT);
+        if (normalized.contains("BANNED")) {
+            scheduleExit("Access blocked");
+            return;
+        }
+        if (normalized.contains("EXPIRED")) {
+            clearAuthState("Subscription expired");
+            launchState.set(LaunchAuthState.AUTH_REQUIRED);
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (firstHardValidationAt.get() <= 0L) {
+            firstHardValidationAt.set(now);
+        }
+
         int failures = hardValidationFailures.incrementAndGet();
-        if (failures < MAX_HARD_VALIDATION_FAILURES) {
+        if (failures < MAX_HARD_VALIDATION_FAILURES || now - firstHardValidationAt.get() < HARD_VALIDATION_GRACE_MS) {
             statusMessage.set(resolveRetryMessage(reason));
-            nextHeartbeatAt.set(System.currentTimeMillis() + HEARTBEAT_RETRY_MS);
+            nextHeartbeatAt.set(now + HEARTBEAT_RETRY_MS);
             return;
         }
 
@@ -641,7 +788,8 @@ public final class AuthService {
         String normalized = reason.toUpperCase(Locale.ROOT);
         return normalized.contains("NETWORK")
             || normalized.contains("UNABLE TO REACH AUTH SERVICE")
-            || normalized.contains("NO_RESPONSE");
+            || normalized.contains("NO_RESPONSE")
+            || normalized.contains("RATE_LIMIT");
     }
 
     private Long resolveExpiry(UserData userData) {
@@ -675,5 +823,17 @@ public final class AuthService {
         }
 
         return message;
+    }
+
+    private String maskLicenseKey(String key) {
+        if (key == null || key.isBlank()) {
+            return "unknown";
+        }
+
+        String trimmed = key.trim();
+        if (trimmed.length() <= 6) {
+            return "***" + trimmed.substring(Math.max(0, trimmed.length() - 2));
+        }
+        return trimmed.substring(0, 4) + "-****-" + trimmed.substring(trimmed.length() - 4);
     }
 }

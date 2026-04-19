@@ -4,12 +4,6 @@ export const lookupSearchCommands = [
   new SlashCommandBuilder()
     .setName("users")
     .setDescription("List users with optional filters")
-    .addStringOption((option) => option.setName("rank").setDescription("Optional rank filter").setRequired(false).addChoices(
-      { name: "USER", value: "USER" },
-      { name: "PREMIUM", value: "PREMIUM" },
-      { name: "ADMIN", value: "ADMIN" },
-      { name: "OWNER", value: "OWNER" }
-    ))
     .addBooleanOption((option) => option.setName("active_only").setDescription("Only show active non-expired users").setRequired(false))
     .addIntegerOption((option) => option.setName("limit").setDescription("How many users to show (max 25)").setRequired(false)),
   new SlashCommandBuilder().setName("lookup").setDescription("Lookup user record").addUserOption((option) => option.setName("user").setDescription("Discord user").setRequired(true)),

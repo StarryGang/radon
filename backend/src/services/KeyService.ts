@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { pool } from "../db/pool.js";
 import type { KeyResult, KeyType, Rank } from "../models/contracts.js";
 import { generateLicenseKey, hashLicenseKey, normalizeLicenseKey } from "../utils/crypto.js";
+import { decryptLicenseKey, encryptLicenseKey } from "../utils/keyVault.js";
 
 export interface LicenseKeyRecord {
   id: string;
   key_hash: string;
+  key_ciphertext: string | null;
   rank: Rank;
   key_type: KeyType;
   duration_days: number | null;
@@ -19,6 +21,10 @@ export interface LicenseKeyRecord {
   is_revoked: boolean;
 }
 
+export interface LicenseKeyAdminView extends LicenseKeyRecord {
+  plain_key: string | null;
+}
+
 export class KeyService {
   async generateKeys(
     rank: Rank,
@@ -28,6 +34,7 @@ export class KeyService {
     createdByDiscordId: string
   ): Promise<KeyResult> {
     const keys: string[] = [];
+    const resolvedDurationDays = keyType === "LIFETIME" ? null : 30;
 
     for (let index = 0; index < quantity; index += 1) {
       const plainKey = generateLicenseKey();
@@ -35,9 +42,9 @@ export class KeyService {
 
       await pool.query(
         `INSERT INTO license_keys (
-          id, key_hash, rank, key_type, duration_days, created_by_discord_id, created_at, is_used, is_revoked
-        ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), FALSE, FALSE)`,
-        [randomUUID(), hashLicenseKey(plainKey), rank, keyType, keyType === "LIFETIME" ? null : durationDays, createdByDiscordId]
+          id, key_hash, key_ciphertext, rank, key_type, duration_days, created_by_discord_id, created_at, is_used, is_revoked
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), FALSE, FALSE)`,
+        [randomUUID(), hashLicenseKey(plainKey), encryptLicenseKey(plainKey), rank, keyType, resolvedDurationDays, createdByDiscordId]
       );
     }
 
@@ -45,13 +52,18 @@ export class KeyService {
       keys,
       rank,
       keyType,
-      durationDays: keyType === "LIFETIME" ? null : durationDays,
+      durationDays: resolvedDurationDays,
       generatedByDiscordId: createdByDiscordId
     };
   }
 
   async getByPlainKey(plainKey: string): Promise<LicenseKeyRecord | null> {
     const result = await pool.query("SELECT * FROM license_keys WHERE key_hash = $1 LIMIT 1", [hashLicenseKey(plainKey)]);
+    return result.rowCount ? (result.rows[0] as LicenseKeyRecord) : null;
+  }
+
+  async getByHash(keyHash: string): Promise<LicenseKeyRecord | null> {
+    const result = await pool.query("SELECT * FROM license_keys WHERE key_hash = $1 LIMIT 1", [keyHash]);
     return result.rowCount ? (result.rows[0] as LicenseKeyRecord) : null;
   }
 
@@ -146,5 +158,12 @@ export class KeyService {
 
   async lookupKey(plainKey: string): Promise<LicenseKeyRecord | null> {
     return this.getByPlainKey(normalizeLicenseKey(plainKey));
+  }
+
+  toAdminView(record: LicenseKeyRecord): LicenseKeyAdminView {
+    return {
+      ...record,
+      plain_key: decryptLicenseKey(record.key_ciphertext)
+    };
   }
 }

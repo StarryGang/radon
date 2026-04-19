@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
 import { AuthState, type AuthResult, type KeyType, type ValidationResult } from "../models/contracts.js";
 import { getIpPrefix, hashDeviceId, hashHwid, hashIp, hashIpPrefix, hashSessionToken, hwidPrefix, normalizeLicenseKey } from "../utils/crypto.js";
+import { AuthChallengeService } from "./AuthChallengeService.js";
 import { DeviceProofService } from "./DeviceProofService.js";
 import { HWIDService } from "./HWIDService.js";
 import { KeyService } from "./KeyService.js";
@@ -27,7 +28,8 @@ export class AuthService {
     private readonly logService = new LogService(),
     private readonly webhookService = new WebhookService(),
     private readonly hwidService = new HWIDService(),
-    private readonly deviceProofService = new DeviceProofService()
+    private readonly deviceProofService = new DeviceProofService(),
+    private readonly authChallengeService = new AuthChallengeService()
   ) {}
 
   async activate(
@@ -37,6 +39,8 @@ export class AuthService {
     timestamp: number,
     deviceId: string,
     devicePublicKey: string,
+    challengeId: string,
+    challenge: string,
     proof: string
   ): Promise<AuthResult> {
     const normalizedKey = normalizeLicenseKey(licenseKey);
@@ -45,8 +49,14 @@ export class AuthService {
     const ipHash = hashIp(ip);
     const ipPrefixHash = hashIpPrefix(ip);
 
+    const challengeResult = await this.authChallengeService.consume("ACTIVATE", deviceId, challengeId, challenge, ip);
+    if (!challengeResult.valid) {
+      await this.logService.write(null, hwidHash, ipHash, "FAIL", INVALID_HWID, "Activation challenge failed", ipPrefixHash);
+      return this.failure(INVALID_HWID, "Secure challenge failed");
+    }
+
     if (!this.deviceProofService.isFresh(timestamp)
-      || !this.deviceProofService.verifyActivationProof(normalizedKey, hwid, deviceId, timestamp, proof, devicePublicKey)) {
+      || !this.deviceProofService.verifyActivationProof(normalizedKey, hwid, deviceId, timestamp, challengeId, challenge, proof, devicePublicKey)) {
       await this.logService.write(null, hwidHash, ipHash, "FAIL", INVALID_HWID, "Activation device proof failed", ipPrefixHash);
       return this.failure(INVALID_HWID, "Device verification failed");
     }
@@ -171,6 +181,8 @@ export class AuthService {
     ip: string,
     timestamp: number,
     deviceId: string,
+    challengeId: string,
+    challenge: string,
     proof: string
   ): Promise<ValidationResult> {
     const hwidHash = hashHwid(hwid);
@@ -179,6 +191,11 @@ export class AuthService {
 
     if (!this.deviceProofService.isFresh(timestamp)) {
       return { valid: false, userData: null, newToken: null, reason: "STALE_REQUEST" };
+    }
+
+    const challengeResult = await this.authChallengeService.consume("VALIDATE", deviceId, challengeId, challenge, ip);
+    if (!challengeResult.valid) {
+      return { valid: false, userData: null, newToken: null, reason: "CHALLENGE_INVALID" };
     }
 
     const verified = await this.tokenService.verifySessionToken(token);
@@ -222,7 +239,7 @@ export class AuthService {
     }
 
     if (!session.device_public_key
-      || !this.deviceProofService.verifyValidationProof(token, hwid, deviceId, timestamp, proof, session.device_public_key)) {
+      || !this.deviceProofService.verifyValidationProof(token, hwid, deviceId, timestamp, challengeId, challenge, proof, session.device_public_key)) {
       await this.logService.write(verified.claims.userId, hwidHash, ipHash, "FAIL", INVALID_HWID, "Device proof mismatch on validate", ipPrefixHash);
       return { valid: false, userData: null, newToken: null, reason: "DEVICE_PROOF_INVALID" };
     }

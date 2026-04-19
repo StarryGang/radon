@@ -20,6 +20,8 @@ export interface RadonUserData {
   loginCount: number;
   lastLogin: number | null;
   features: string[];
+  plainKey?: string | null;
+  keyStatus?: "USED" | "UNUSED" | "REVOKED" | "UNKNOWN";
 }
 
 export class RadonApiClient {

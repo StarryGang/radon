@@ -31,6 +31,10 @@ public final class HWIDService {
         return sha256(buildRawFingerprint());
     }
 
+    public String buildStorageSeed() {
+        return sha256("radon-storage|" + firstNonBlank(readMachineGuid(), safe("COMPUTERNAME")) + "|" + safe("COMPUTERNAME"));
+    }
+
     private String buildRawFingerprint() {
         List<String> parts = new ArrayList<>();
         parts.add("machine-guid:" + firstNonBlank(readMachineGuid(), safe("COMPUTERNAME")));

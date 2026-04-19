@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 import radon.auth.model.ApiEnvelope;
+import radon.auth.model.AuthChallengeData;
 import radon.auth.model.AuthResult;
 import radon.auth.model.StatusData;
 import radon.auth.model.ValidationResult;
@@ -30,7 +31,8 @@ public final class AuthApiClient {
         this.apiBaseUrl = apiBaseUrl.endsWith("/") ? apiBaseUrl.substring(0, apiBaseUrl.length() - 1) : apiBaseUrl;
     }
 
-    public CompletableFuture<ApiEnvelope<ValidationResult>> validate(String token, String hwid, String deviceId, String proof, long timestamp) {
+    public CompletableFuture<ApiEnvelope<ValidationResult>> validate(String token, String hwid, String deviceId,
+                                                                     String proof, long timestamp) {
         return post("/auth/validate", Map.of(
             "token", token == null ? "" : token,
             "hwid", hwid,
@@ -40,7 +42,22 @@ public final class AuthApiClient {
         ), new TypeToken<ApiEnvelope<ValidationResult>>() {}.getType());
     }
 
-    public CompletableFuture<ApiEnvelope<AuthResult>> activate(String key, String hwid, String deviceId, String devicePublicKey, String proof, long timestamp) {
+    public CompletableFuture<ApiEnvelope<ValidationResult>> validate(String token, String hwid, String deviceId,
+                                                                     String challengeId, String challenge,
+                                                                     String proof, long timestamp) {
+        return post("/auth/validate", Map.of(
+            "token", token == null ? "" : token,
+            "hwid", hwid,
+            "deviceId", deviceId,
+            "challengeId", challengeId,
+            "challenge", challenge,
+            "proof", proof,
+            "timestamp", timestamp
+        ), new TypeToken<ApiEnvelope<ValidationResult>>() {}.getType());
+    }
+
+    public CompletableFuture<ApiEnvelope<AuthResult>> activate(String key, String hwid, String deviceId,
+                                                               String devicePublicKey, String proof, long timestamp) {
         return post("/auth/activate", Map.of(
             "key", key,
             "hwid", hwid,
@@ -49,6 +66,28 @@ public final class AuthApiClient {
             "proof", proof,
             "timestamp", timestamp
         ), new TypeToken<ApiEnvelope<AuthResult>>() {}.getType());
+    }
+
+    public CompletableFuture<ApiEnvelope<AuthResult>> activate(String key, String hwid, String deviceId,
+                                                               String devicePublicKey, String challengeId,
+                                                               String challenge, String proof, long timestamp) {
+        return post("/auth/activate", Map.of(
+            "key", key,
+            "hwid", hwid,
+            "deviceId", deviceId,
+            "devicePublicKey", devicePublicKey,
+            "challengeId", challengeId,
+            "challenge", challenge,
+            "proof", proof,
+            "timestamp", timestamp
+        ), new TypeToken<ApiEnvelope<AuthResult>>() {}.getType());
+    }
+
+    public CompletableFuture<ApiEnvelope<AuthChallengeData>> requestChallenge(String action, String deviceId) {
+        return post("/auth/challenge", Map.of(
+            "action", action,
+            "deviceId", deviceId
+        ), new TypeToken<ApiEnvelope<AuthChallengeData>>() {}.getType());
     }
 
     public CompletableFuture<ApiEnvelope<JsonObject>> alert(Map<String, Object> payload) {

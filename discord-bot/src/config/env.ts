@@ -12,7 +12,6 @@ const envSchema = z.object({
   RADON_ADMIN_SECRET: z.string().min(24),
   ADMIN_ROLE_IDS: z.string().default(""),
   MOD_ROLE_IDS: z.string().default(""),
-  USER_ROLE_IDS: z.string().default(""),
   ALERTS_CHANNEL_ID: z.string().optional(),
   LOGS_CHANNEL_ID: z.string().optional(),
   GENERAL_CHANNEL_ID: z.string().optional(),

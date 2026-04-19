@@ -6,25 +6,51 @@ export class DeviceProofService {
     return Math.abs(Date.now() - timestamp) <= env.REQUEST_MAX_SKEW_MS;
   }
 
-  verifyActivationProof(licenseKey: string, hwid: string, deviceId: string, timestamp: number, proof: string, devicePublicKey: string): boolean {
+  verifyActivationProof(
+    licenseKey: string,
+    hwid: string,
+    deviceId: string,
+    timestamp: number,
+    challengeId: string,
+    challenge: string,
+    proof: string,
+    devicePublicKey: string
+  ): boolean {
     return this.verifyProof(
-      this.buildPayload("ACTIVATE", licenseKey, hwid, deviceId, timestamp),
+      this.buildPayload("ACTIVATE", licenseKey, hwid, deviceId, timestamp, challengeId, challenge),
       proof,
       devicePublicKey
     );
   }
 
-  verifyValidationProof(token: string, hwid: string, deviceId: string, timestamp: number, proof: string, devicePublicKey: string): boolean {
+  verifyValidationProof(
+    token: string,
+    hwid: string,
+    deviceId: string,
+    timestamp: number,
+    challengeId: string,
+    challenge: string,
+    proof: string,
+    devicePublicKey: string
+  ): boolean {
     return this.verifyProof(
-      this.buildPayload("VALIDATE", token, hwid, deviceId, timestamp),
+      this.buildPayload("VALIDATE", token, hwid, deviceId, timestamp, challengeId, challenge),
       proof,
       devicePublicKey
     );
   }
 
-  private buildPayload(action: "ACTIVATE" | "VALIDATE", bindingValue: string, hwid: string, deviceId: string, timestamp: number): Buffer {
+  private buildPayload(
+    action: "ACTIVATE" | "VALIDATE",
+    bindingValue: string,
+    hwid: string,
+    deviceId: string,
+    timestamp: number,
+    challengeId: string,
+    challenge: string
+  ): Buffer {
     return Buffer.from(
-      `radon-auth|${action}|${deviceId.trim()}|${hwid.trim().toLowerCase()}|${timestamp}|${bindingValue.trim()}`,
+      `radon-auth|${action}|${deviceId.trim()}|${hwid.trim().toLowerCase()}|${timestamp}|${bindingValue.trim()}|${challengeId.trim()}|${challenge.trim()}`,
       "utf8"
     );
   }

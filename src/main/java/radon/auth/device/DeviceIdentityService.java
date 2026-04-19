@@ -44,13 +44,23 @@ public final class DeviceIdentityService {
         }
     }
 
-    public String signActivationProof(DeviceIdentity identity, String licenseKey, String hwid, long timestamp) {
+    public String signActivationProof(DeviceIdentity identity, String licenseKey, String hwid, long timestamp,
+                                      String challengeId, String challenge) {
         String normalizedKey = licenseKey == null ? "" : licenseKey.trim().toUpperCase(Locale.ROOT);
-        return sign(identity, buildPayload("ACTIVATE", normalizedKey, hwid, identity.deviceId(), timestamp));
+        return sign(identity, buildPayload("ACTIVATE", normalizedKey, hwid, identity.deviceId(), timestamp, challengeId, challenge));
+    }
+
+    public String signActivationProof(DeviceIdentity identity, String licenseKey, String hwid, long timestamp) {
+        return signActivationProof(identity, licenseKey, hwid, timestamp, "", "");
+    }
+
+    public String signValidationProof(DeviceIdentity identity, String token, String hwid, long timestamp,
+                                      String challengeId, String challenge) {
+        return sign(identity, buildPayload("VALIDATE", token == null ? "" : token.trim(), hwid, identity.deviceId(), timestamp, challengeId, challenge));
     }
 
     public String signValidationProof(DeviceIdentity identity, String token, String hwid, long timestamp) {
-        return sign(identity, buildPayload("VALIDATE", token == null ? "" : token.trim(), hwid, identity.deviceId(), timestamp));
+        return signValidationProof(identity, token, hwid, timestamp, "", "");
     }
 
     private String sign(DeviceIdentity identity, byte[] payload) {
@@ -66,8 +76,10 @@ public final class DeviceIdentityService {
         }
     }
 
-    private byte[] buildPayload(String action, String bindingValue, String hwid, String deviceId, long timestamp) {
+    private byte[] buildPayload(String action, String bindingValue, String hwid, String deviceId, long timestamp,
+                                String challengeId, String challenge) {
         return ("radon-auth|" + action + "|" + deviceId.trim() + "|" + hwid.trim().toLowerCase(Locale.ROOT)
-            + "|" + timestamp + "|" + bindingValue.trim()).getBytes(StandardCharsets.UTF_8);
+            + "|" + timestamp + "|" + bindingValue.trim() + "|" + challengeId.trim() + "|" + challenge.trim())
+            .getBytes(StandardCharsets.UTF_8);
     }
 }

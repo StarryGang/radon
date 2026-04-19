@@ -29,15 +29,24 @@ public final class SecureStorageService {
     private final Path deviceFile;
     private final Path logFile;
     private final Path keySaltFile;
-    private final String machineSeed;
+    private final String storageSeed;
+    private final List<String> legacySeeds;
 
-    public SecureStorageService(Path runDirectory, String machineSeed) {
+    public SecureStorageService(Path runDirectory, String storageSeed, String... legacySeeds) {
         this.authDir = runDirectory.resolve("Radon").resolve("auth");
         this.stateFile = authDir.resolve("state.enc");
         this.deviceFile = authDir.resolve("device.enc");
         this.logFile = authDir.resolve("audit.enc");
         this.keySaltFile = authDir.resolve("key.salt");
-        this.machineSeed = machineSeed;
+        this.storageSeed = storageSeed == null || storageSeed.isBlank() ? "radon-storage-fallback" : storageSeed;
+        this.legacySeeds = new ArrayList<>();
+        if (legacySeeds != null) {
+            for (String seed : legacySeeds) {
+                if (seed != null && !seed.isBlank() && !this.storageSeed.equals(seed)) {
+                    this.legacySeeds.add(seed);
+                }
+            }
+        }
     }
 
     public LocalAuthState readState() {
@@ -47,8 +56,7 @@ public final class SecureStorageService {
         }
 
         try {
-            String encrypted = Files.readString(stateFile, StandardCharsets.UTF_8);
-            String decrypted = codec.decrypt(encrypted, deriveKey());
+            String decrypted = decryptStoredPayload(stateFile);
             LocalAuthState parsed = GSON.fromJson(decrypted, LocalAuthState.class);
             return parsed == null ? LocalAuthState.empty() : parsed;
         } catch (Exception ignored) {
@@ -60,7 +68,7 @@ public final class SecureStorageService {
         ensureDirectory();
         try {
             String payload = GSON.toJson(state);
-            Files.writeString(stateFile, codec.encrypt(payload, deriveKey()), StandardCharsets.UTF_8);
+            Files.writeString(stateFile, codec.encrypt(payload, deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return state;
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to persist auth state", exception);
@@ -83,8 +91,7 @@ public final class SecureStorageService {
         }
 
         try {
-            String encrypted = Files.readString(deviceFile, StandardCharsets.UTF_8);
-            String decrypted = codec.decrypt(encrypted, deriveKey());
+            String decrypted = decryptStoredPayload(deviceFile);
             return GSON.fromJson(decrypted, DeviceIdentity.class);
         } catch (Exception ignored) {
             return null;
@@ -94,7 +101,7 @@ public final class SecureStorageService {
     public DeviceIdentity writeDeviceIdentity(DeviceIdentity identity) {
         ensureDirectory();
         try {
-            Files.writeString(deviceFile, codec.encrypt(GSON.toJson(identity), deriveKey()), StandardCharsets.UTF_8);
+            Files.writeString(deviceFile, codec.encrypt(GSON.toJson(identity), deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return identity;
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to persist device identity", exception);
@@ -106,7 +113,7 @@ public final class SecureStorageService {
         List<String> entries = readLogs();
         entries.add(entry);
         try {
-            Files.writeString(logFile, codec.encrypt(GSON.toJson(entries), deriveKey()), StandardCharsets.UTF_8);
+            Files.writeString(logFile, codec.encrypt(GSON.toJson(entries), deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return entries;
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to persist auth log", exception);
@@ -120,8 +127,7 @@ public final class SecureStorageService {
         }
 
         try {
-            String encrypted = Files.readString(logFile, StandardCharsets.UTF_8);
-            String decrypted = codec.decrypt(encrypted, deriveKey());
+            String decrypted = decryptStoredPayload(logFile);
             List<String> parsed = GSON.fromJson(decrypted, LOG_LIST_TYPE);
             return parsed == null ? new ArrayList<>() : new ArrayList<>(parsed);
         } catch (Exception ignored) {
@@ -137,10 +143,26 @@ public final class SecureStorageService {
         }
     }
 
-    private byte[] deriveKey() {
+    private String decryptStoredPayload(Path file) throws IOException {
+        String encrypted = Files.readString(file, StandardCharsets.UTF_8);
+        List<String> candidates = new ArrayList<>();
+        candidates.add(storageSeed);
+        candidates.addAll(legacySeeds);
+
+        for (String seed : candidates) {
+            try {
+                return codec.decrypt(encrypted, deriveKey(seed));
+            } catch (Exception ignored) {
+            }
+        }
+
+        throw new IllegalStateException("Unable to decrypt auth payload");
+    }
+
+    private byte[] deriveKey(String seed) {
         try {
             byte[] salt = loadOrCreateSalt();
-            PBEKeySpec spec = new PBEKeySpec(machineSeed.toCharArray(), salt, 120_000, 256);
+            PBEKeySpec spec = new PBEKeySpec(seed.toCharArray(), salt, 120_000, 256);
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
         } catch (Exception exception) {
             throw new IllegalStateException("Failed to derive local auth key", exception);

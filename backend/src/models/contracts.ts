@@ -50,6 +50,12 @@ export interface ValidationResult {
   reason: string;
 }
 
+export interface AuthChallengeData {
+  challengeId: string;
+  challenge: string;
+  expiresAt: number;
+}
+
 export interface ResetResult {
   success: boolean;
   message: string;

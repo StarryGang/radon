@@ -16,6 +16,7 @@ const userService = new UserService();
 const logService = new LogService();
 const hwidService = new HWIDService();
 const webhookService = new WebhookService();
+const MONTHLY_DURATION_DAYS = 30;
 
 router.use(adminAuth);
 
@@ -23,9 +24,8 @@ const keyTypeSchema = z.nativeEnum(KeyType);
 const rankSchema = z.nativeEnum(Rank);
 
 const keyRequestSchema = z.object({
-  rank: rankSchema,
+  rank: rankSchema.default(Rank.USER),
   type: keyTypeSchema,
-  days: z.coerce.number().int().positive().optional(),
   qty: z.coerce.number().int().min(1).max(50).default(1),
   createdByDiscordId: z.string().min(1)
 });
@@ -34,9 +34,8 @@ const userLifecycleSchema = z.object({
   discordId: z.string().min(1),
   discordTag: z.string().min(1),
   username: z.string().min(1),
-  rank: rankSchema,
+  rank: rankSchema.default(Rank.USER),
   type: keyTypeSchema,
-  days: z.coerce.number().int().positive().optional(),
   createdByDiscordId: z.string().min(1)
 });
 
@@ -47,20 +46,30 @@ const redeemSchema = z.object({
   username: z.string().min(1)
 });
 
+async function buildUserAccessPayload(discordId: string) {
+  const user = await userService.getByDiscordId(discordId);
+  if (!user) {
+    return null;
+  }
+
+  const keyRecord = user.license_key ? await keyService.getByHash(user.license_key) : null;
+  return {
+    ...userService.toUserData(user),
+    plainKey: keyRecord ? keyService.toAdminView(keyRecord).plain_key : null,
+    keyStatus: keyRecord ? (keyRecord.is_revoked ? "REVOKED" : keyRecord.is_used ? "USED" : "UNUSED") : "UNKNOWN"
+  };
+}
+
 router.post("/genkey", async (request, response) => {
   const parsed = keyRequestSchema.safeParse(request.body);
   if (!parsed.success) {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
   }
 
-  if (parsed.data.type === KeyType.MONTHLY && !parsed.data.days) {
-    return respondError(response, "DAYS_REQUIRED", "days is required for monthly keys", 400);
-  }
-
   const result = await keyService.generateKeys(
     parsed.data.rank,
     parsed.data.type,
-    parsed.data.type === KeyType.LIFETIME ? null : parsed.data.days ?? 30,
+    parsed.data.type === KeyType.LIFETIME ? null : MONTHLY_DURATION_DAYS,
     parsed.data.qty,
     parsed.data.createdByDiscordId
   );
@@ -74,14 +83,10 @@ router.post("/adduser", async (request, response) => {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
   }
 
-  if (parsed.data.type === KeyType.MONTHLY && !parsed.data.days) {
-    return respondError(response, "DAYS_REQUIRED", "days is required for monthly users", 400);
-  }
-
   const generated = await keyService.generateKeys(
     parsed.data.rank,
     parsed.data.type,
-    parsed.data.type === KeyType.LIFETIME ? null : parsed.data.days ?? 30,
+    parsed.data.type === KeyType.LIFETIME ? null : MONTHLY_DURATION_DAYS,
     1,
     parsed.data.createdByDiscordId
   );
@@ -412,7 +417,7 @@ router.get("/listkeys", async (request, response) => {
   const type = request.query.type ? keyTypeSchema.parse(request.query.type) : null;
   const limit = request.query.limit ? Number(request.query.limit) : 50;
   const keys = await keyService.listKeys({ rank, status, keyType: type, limit });
-  return respondOk(response, keys, "KEY_LIST");
+  return respondOk(response, keys.map((key) => keyService.toAdminView(key)), "KEY_LIST");
 });
 
 router.get("/lookupkey/:key", async (request, response) => {
@@ -420,7 +425,7 @@ router.get("/lookupkey/:key", async (request, response) => {
   if (!key) {
     return respondError(response, "NOT_FOUND", "Key not found", 404);
   }
-  return respondOk(response, key, "KEY");
+  return respondOk(response, keyService.toAdminView(key), "KEY");
 });
 
 router.get("/lookupip/:ipPrefix", async (request, response) => {
@@ -460,11 +465,11 @@ router.get("/users", async (request, response) => {
 });
 
 router.get("/user/:discordId", async (request, response) => {
-  const user = await userService.getByDiscordId(request.params.discordId);
+  const user = await buildUserAccessPayload(request.params.discordId);
   if (!user) {
     return respondError(response, "NOT_FOUND", "User not found", 404);
   }
-  return respondOk(response, userService.toUserData(user), "USER");
+  return respondOk(response, user, "USER");
 });
 
 export default router;

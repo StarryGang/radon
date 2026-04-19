@@ -3,7 +3,9 @@ package radon.auth.model;
 public record StatusData(
     String salt,
     String environment,
-    int activeSessionCount
+    int activeSessionCount,
+    Integer protocolVersion,
+    Boolean challengeRequired
 ) {
 }
 

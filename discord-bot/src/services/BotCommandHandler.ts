@@ -1,4 +1,4 @@
-import {
+﻿import {
   ActionRowBuilder,
   AttachmentBuilder,
   ButtonBuilder,
@@ -6,7 +6,6 @@ import {
   ChatInputCommandInteraction,
   EmbedBuilder,
   Guild,
-  GuildMember,
   Message,
   REST,
   Routes,
@@ -38,6 +37,16 @@ type DownloadAccessResult = {
   ok: boolean;
   user: RadonUserData | null;
   message?: string;
+};
+
+type RadonKeyRow = {
+  plain_key?: string | null;
+  key_type: string;
+  is_used: boolean;
+  is_revoked: boolean;
+  assigned_discord_id?: string | null;
+  assigned_username?: string | null;
+  created_at?: string | number | null;
 };
 
 export class BotCommandHandler {
@@ -99,6 +108,9 @@ export class BotCommandHandler {
         break;
       case "myaccess":
         await this.handleMyAccess(interaction, config);
+        break;
+      case "mykey":
+        await this.handleMyKey(interaction, config);
         break;
       case "myplan":
         await this.handleMyPlan(interaction, config);
@@ -325,13 +337,19 @@ export class BotCommandHandler {
     const data = result.data;
     const embed = this.embed(hwidOnly ? "HWID Check" : "User Info", `${user.tag}`, 0x5865F2)
       .addFields(
-        { name: "Rank", value: data.rank, inline: true },
-        { name: "Plan", value: data.keyType === "LIFETIME" ? "♾️ Lifetime" : "Monthly", inline: true },
+        { name: "Plan", value: this.formatPlanLabel(data.keyType), inline: true },
         { name: "Expiry", value: this.formatExpiry(data), inline: true },
+        { name: "Status", value: this.resolveAccessStatus(data), inline: true },
         { name: "HWID", value: data.hwid || "Unbound", inline: true },
         { name: "Logins", value: String(data.loginCount), inline: true },
-        { name: "Features", value: data.features.join(", ") || "core-modules", inline: false }
       );
+
+    if (!hwidOnly) {
+      embed.addFields(
+        { name: "Key", value: this.formatPlainKey(data.plainKey), inline: false },
+        { name: "Key Status", value: data.keyStatus ?? "UNKNOWN", inline: true }
+      );
+    }
 
     await interaction.reply({ ephemeral: true, embeds: [embed] });
   }
@@ -342,6 +360,7 @@ export class BotCommandHandler {
       "`/redeem` redeem your key",
       "`/download` get the current approved jar",
       "`/myaccess` show your linked account details",
+      "`/mykey` show your linked key",
       "`/myplan` show your plan and expiry",
       "`/myhwid` show your HWID bind status",
       "`/links` show the important Radon channels"
@@ -349,7 +368,7 @@ export class BotCommandHandler {
     const staffCommands = [
       "`/users` browse users with filters",
       "`/lookup` and `/userinfo` inspect a user",
-      "`/genkey`, `/adduser`, `/setrank`, `/addtime` manage access",
+      "`/genkey`, `/adduser`, `/addtime` manage access",
       "`/jarlink`, `/config`, `/reload` manage bot setup",
       "`/stats`, `/botstatus`, `/alertlog`, `/activity` review system health"
     ];
@@ -404,13 +423,41 @@ export class BotCommandHandler {
     const user = result.data;
     const embed = this.embed("My Access", `${interaction.user.tag}`, 0x57F287)
       .addFields(
-        { name: "Rank", value: user.rank, inline: true },
         { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
         { name: "Expiry", value: this.formatExpiry(user), inline: true },
+        { name: "Status", value: this.resolveAccessStatus(user), inline: true },
+        { name: "Key", value: this.formatPlainKey(user.plainKey), inline: false },
         { name: "HWID", value: this.maskHwid(user.hwid), inline: true },
         { name: "Logins", value: String(user.loginCount), inline: true },
-        { name: "Last Login", value: this.formatDateTime(user.lastLogin), inline: true },
-        { name: "Features", value: user.features.length ? user.features.join(", ") : "core-modules", inline: false }
+        { name: "Last Login", value: this.formatDateTime(user.lastLogin), inline: true }
+      );
+
+    await interaction.reply({ ephemeral: true, embeds: [embed] });
+  }
+
+  private async handleMyKey(interaction: ChatInputCommandInteraction, config: RuntimeConfig): Promise<void> {
+    const result = await this.apiClient.adminGet<RadonUserData>(`/user/${interaction.user.id}`);
+    if (!result.success || !result.data) {
+      await interaction.reply({
+        ephemeral: true,
+        embeds: [
+          this.embed(
+            "No linked key",
+            `No redeemed Radon account is linked to this Discord user yet. Use /redeem in ${this.formatChannel(config.redeemChannelId)} first.`,
+            0xFEE75C
+          )
+        ]
+      });
+      return;
+    }
+
+    const user = result.data;
+    const embed = this.embed("My Key", `${interaction.user.tag}`, 0x57F287)
+      .addFields(
+        { name: "Key", value: this.formatPlainKey(user.plainKey), inline: false },
+        { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
+        { name: "Expiry", value: this.formatExpiry(user), inline: true },
+        { name: "Status", value: this.resolveAccessStatus(user), inline: true }
       );
 
     await interaction.reply({ ephemeral: true, embeds: [embed] });
@@ -438,7 +485,8 @@ export class BotCommandHandler {
       .addFields(
         { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
         { name: "Expiry", value: this.formatExpiry(user), inline: true },
-        { name: "Status", value: isExpired ? "Expired" : "Active", inline: true }
+        { name: "Status", value: isExpired ? "Expired" : "Active", inline: true },
+        { name: "Key Status", value: user.keyStatus ?? "UNKNOWN", inline: true }
       );
 
     await interaction.reply({ ephemeral: true, embeds: [embed] });
@@ -475,13 +523,9 @@ export class BotCommandHandler {
 
   private async handleUsers(interaction: ChatInputCommandInteraction): Promise<void> {
     const query = new URLSearchParams();
-    const rank = interaction.options.getString("rank");
     const activeOnly = interaction.options.getBoolean("active_only");
     const limit = Math.min(interaction.options.getInteger("limit") ?? 10, 25);
 
-    if (rank) {
-      query.set("rank", rank);
-    }
     if (activeOnly !== null) {
       query.set("activeOnly", String(activeOnly));
     }
@@ -495,7 +539,6 @@ export class BotCommandHandler {
 
     const lines = result.data.map((user) => this.formatUserListLine(user));
     const filters = [
-      rank ? `rank=${rank}` : null,
       activeOnly === null ? null : `activeOnly=${activeOnly ? "true" : "false"}`,
       `limit=${limit}`
     ].filter(Boolean).join(" | ");
@@ -620,11 +663,10 @@ export class BotCommandHandler {
       return;
     }
 
-    const planText = access.user.keyType === "LIFETIME" ? "♾️ Lifetime" : this.formatExpiry(access.user);
+    const planText = this.formatExpiry(access.user);
     const embed = this.embed("Download Ready", "Use the button below to download the current approved client jar.", 0x57F287)
       .addFields(
-        { name: "Rank", value: access.user.rank, inline: true },
-        { name: "Plan", value: access.user.keyType === "LIFETIME" ? "♾️ Lifetime" : "Monthly", inline: true },
+        { name: "Plan", value: this.formatPlanLabel(access.user.keyType), inline: true },
         { name: "Expiry", value: planText, inline: true }
       );
 
@@ -683,7 +725,6 @@ export class BotCommandHandler {
       return;
     }
 
-    const member = await interaction.guild.members.fetch(interaction.user.id);
     const result = await this.apiClient.adminPost<RedeemResponse>("/redeem", {
       key: interaction.options.getString("key", true),
       discordId: interaction.user.id,
@@ -699,8 +740,6 @@ export class BotCommandHandler {
       return;
     }
 
-    const roleMessage = await this.syncMemberAccessRoles(member, config, result.data.rank, true);
-
     if (config.generalChannelId) {
       const channel = await interaction.guild.channels.fetch(config.generalChannelId).catch(() => null);
       if (channel && channel.isTextBased()) {
@@ -708,7 +747,7 @@ export class BotCommandHandler {
           embeds: [
             this.embed(
               "Key Redeemed",
-              `${interaction.user} redeemed ${result.data.keyType === "LIFETIME" ? "♾️ Lifetime" : "Monthly"} access.`,
+              `${interaction.user} redeemed ${this.formatPlanLabel(result.data.keyType)} access.`,
               0x57F287
             )
           ]
@@ -716,21 +755,17 @@ export class BotCommandHandler {
       }
     }
 
-    const planText = result.data.keyType === "LIFETIME"
-      ? "♾️ Lifetime"
-      : `Monthly${result.data.durationDays ? ` (${result.data.durationDays} days)` : ""}`;
+    const planText = this.formatPlanLabel(result.data.keyType);
 
     const embed = this.embed("Redeemed", `Your key is now linked to this Discord account.`, 0x57F287)
       .addFields(
-        { name: "Rank", value: result.data.rank, inline: true },
         { name: "Plan", value: planText, inline: true },
         { name: "Status", value: result.data.alreadyActivated ? "Already activated in client" : "Ready for first client activation", inline: true },
-        { name: "Roles", value: roleMessage, inline: false },
         { name: "Next Step", value: "Open the client and enter the same key in the auth panel to bind HWID.", inline: false },
         {
           name: "Download",
           value: config.downloadChannelId
-            ? `Go to <#${config.downloadChannelId}> and use /download after your roles update.`
+            ? `Go to <#${config.downloadChannelId}> and use /download once you want the current build.`
             : "Use /download once staff sets the download channel.",
           inline: false
         }
@@ -739,7 +774,7 @@ export class BotCommandHandler {
     await this.sendGuildLog(
       interaction.guild,
       config,
-      this.embed("Redeem Completed", `${interaction.user.tag} linked a license. ${roleMessage}`, 0x57F287)
+      this.embed("Redeem Completed", `${interaction.user.tag} linked a license.`, 0x57F287)
     );
 
     await interaction.reply({ ephemeral: true, embeds: [embed] });
@@ -748,19 +783,11 @@ export class BotCommandHandler {
   private async handleAddUser(interaction: ChatInputCommandInteraction): Promise<void> {
     const user = this.requiredUser(interaction, "user");
     const type = interaction.options.getString("type", true);
-    const days = interaction.options.getInteger("days");
-    if (type === "MONTHLY" && !days) {
-      await interaction.reply({ ephemeral: true, embeds: [this.embed("Days required", "Monthly users need a day count.", 0xFEE75C)] });
-      return;
-    }
-
     const result = await this.apiClient.adminPost<{ key: string; user: RadonUserData }>("/adduser", {
       discordId: user.id,
       discordTag: user.tag,
       username: user.username,
-      rank: interaction.options.getString("rank", true),
       type,
-      days,
       createdByDiscordId: interaction.user.id
     });
 
@@ -770,13 +797,7 @@ export class BotCommandHandler {
     }
 
     try {
-      await user.send(`Radon access has been created for you.\nKey: \`${result.data.key}\`\nPlan: ${result.data.user.keyType === "LIFETIME" ? "♾️ Lifetime" : `Monthly (${days} days)`}`);
-      if (interaction.guild) {
-        const member = await interaction.guild.members.fetch(user.id).catch(() => null);
-        if (member) {
-          await this.syncMemberAccessRoles(member, this.currentConfig ?? await this.runtimeConfig.load(), result.data.user.rank, true);
-        }
-      }
+      await user.send(`Radon access has been created for you.\nKey: \`${result.data.key}\`\nPlan: ${this.formatPlanLabel(result.data.user.keyType)}`);
       await this.sendGuildLog(
         interaction.guild,
         this.currentConfig ?? await this.runtimeConfig.load(),
@@ -813,7 +834,7 @@ export class BotCommandHandler {
       return;
     }
 
-    const lines = result.data.rows.map((row) => `${row.action ?? "?"} • ${row.result ?? "?"} • ${row.reason ?? ""}`);
+    const lines = result.data.rows.map((row) => `${row.action ?? "?"} | ${row.result ?? "?"} | ${row.reason ?? ""}`);
     await interaction.reply({
       ephemeral: true,
       embeds: [this.embed("User History", lines.length ? lines.join("\n") : "No auth events found.", 0x5865F2)]
@@ -822,18 +843,10 @@ export class BotCommandHandler {
 
   private async handleGenKey(interaction: ChatInputCommandInteraction, bulk: boolean): Promise<void> {
     const type = interaction.options.getString("type", true);
-    const days = interaction.options.getInteger("days");
     const qty = interaction.options.getInteger("qty") ?? (bulk ? 10 : 1);
 
-    if (type === "MONTHLY" && !days) {
-      await interaction.reply({ ephemeral: true, embeds: [this.embed("Days required", "Monthly keys need a day count.", 0xFEE75C)] });
-      return;
-    }
-
     const result = await this.apiClient.adminPost<{ keys: string[] }>("/genkey", {
-      rank: interaction.options.getString("rank", true),
       type,
-      days,
       qty,
       createdByDiscordId: interaction.user.id
     });
@@ -861,23 +874,38 @@ export class BotCommandHandler {
 
   private async handleListKeys(interaction: ChatInputCommandInteraction): Promise<void> {
     const query = new URLSearchParams();
-    const rank = interaction.options.getString("rank");
     const status = interaction.options.getString("status");
     const type = interaction.options.getString("type");
-    if (rank) query.set("rank", rank);
     if (status) query.set("status", status);
     if (type) query.set("type", type);
-    const result = await this.apiClient.adminGet<Array<Record<string, unknown>>>(`/listkeys?${query.toString()}`);
+    const result = await this.apiClient.adminGet<RadonKeyRow[]>(`/listkeys?${query.toString()}`);
     if (!result.success || !result.data) {
       await interaction.reply({ ephemeral: true, embeds: [this.embed("Key list failed", result.error ?? "Unknown error", 0xED4245)] });
       return;
     }
-    const lines = result.data.map((row) => `${String(row.rank)} • ${String(row.key_type)} • used=${String(row.is_used)} • revoked=${String(row.is_revoked)}`);
-    await interaction.reply({ ephemeral: true, embeds: [this.embed("Keys", lines.length ? lines.join("\n") : "No keys found.", 0x5865F2)] });
+
+    if (!result.data.length) {
+      await interaction.reply({ ephemeral: true, embeds: [this.embed("Keys", "No keys found.", 0x5865F2)] });
+      return;
+    }
+
+    const lines = result.data.map((row) => [
+      row.plain_key ?? "<plain key unavailable>",
+      row.key_type,
+      row.is_revoked ? "REVOKED" : row.is_used ? "USED" : "UNUSED",
+      row.assigned_username || row.assigned_discord_id || "unassigned"
+    ].join(" | "));
+    const attachment = new AttachmentBuilder(Buffer.from(lines.join("\n"), "utf8"), { name: "radon-key-list.txt" });
+    const preview = lines.slice(0, 8).map((line) => `\`${line}\``).join("\n");
+    await interaction.reply({
+      ephemeral: true,
+      embeds: [this.embed("Keys", preview, 0x5865F2)],
+      files: [attachment]
+    });
   }
 
   private async handleLookupKey(interaction: ChatInputCommandInteraction): Promise<void> {
-    const result = await this.apiClient.adminGet<Record<string, unknown>>(`/lookupkey/${encodeURIComponent(interaction.options.getString("key", true))}`);
+    const result = await this.apiClient.adminGet<RadonKeyRow>(`/lookupkey/${encodeURIComponent(interaction.options.getString("key", true))}`);
     if (!result.success || !result.data) {
       await interaction.reply({ ephemeral: true, embeds: [this.embed("Lookup failed", result.error ?? "Unknown error", 0xED4245)] });
       return;
@@ -886,7 +914,12 @@ export class BotCommandHandler {
     await interaction.reply({
       ephemeral: true,
       embeds: [
-        this.embed("Key Details", `Rank: ${String(row.rank)}\nType: ${String(row.key_type)}\nUsed: ${String(row.is_used)}\nRevoked: ${String(row.is_revoked)}`, 0x5865F2)
+        this.embed("Key Details", `\`${row.plain_key ?? "<plain key unavailable>"}\``, 0x5865F2)
+          .addFields(
+            { name: "Plan", value: row.key_type, inline: true },
+            { name: "Status", value: row.is_revoked ? "REVOKED" : row.is_used ? "USED" : "UNUSED", inline: true },
+            { name: "Assigned", value: row.assigned_username || row.assigned_discord_id || "Unassigned", inline: true }
+          )
       ]
     });
   }
@@ -902,8 +935,8 @@ export class BotCommandHandler {
     const embed = this.embed("System Stats", "Auth backend overview", 0x5865F2)
       .addFields(
         { name: "Users", value: `Total: ${data.totalUsers}\nActive: ${data.activeUsers}\nBanned: ${data.bannedUsers}\nExpired: ${data.expiredUsers}`, inline: true },
-        { name: "Plans", value: `Monthly: ${data.monthlyUsers}\n♾️ Lifetime: ${data.lifetimeUsers}`, inline: true },
-        { name: "Keys", value: `Generated: ${data.keysGenerated}\nUsed: ${data.keysUsed}\nMonthly: ${data.monthlyKeys}\n♾️ Lifetime: ${data.lifetimeKeys}`, inline: true },
+        { name: "Plans", value: `Monthly: ${data.monthlyUsers}\nLifetime: ${data.lifetimeUsers}`, inline: true },
+        { name: "Keys", value: `Generated: ${data.keysGenerated}\nUsed: ${data.keysUsed}\nMonthly: ${data.monthlyKeys}\nLifetime: ${data.lifetimeKeys}`, inline: true },
         { name: "Sessions", value: `Active: ${data.activeSessionCount}\nLogins today: ${data.loginsToday}`, inline: true }
       );
 
@@ -932,11 +965,7 @@ export class BotCommandHandler {
 
   private async handleAnnounce(interaction: ChatInputCommandInteraction): Promise<void> {
     const message = interaction.options.getString("message", true);
-    const rank = interaction.options.getString("rank");
     const query = new URLSearchParams({ activeOnly: "true", limit: "250" });
-    if (rank) {
-      query.set("rank", rank);
-    }
     const result = await this.apiClient.adminGet<RadonUserData[]>(`/users?${query.toString()}`);
     if (!result.success || !result.data) {
       await interaction.reply({ ephemeral: true, embeds: [this.embed("Announce failed", result.error ?? "Unknown error", 0xED4245)] });
@@ -1078,10 +1107,7 @@ export class BotCommandHandler {
 
   private formatExpiry(data: RadonUserData): string {
     if ("LIFETIME" === data.keyType) {
-      return "Lifetime";
-    }
-    if (false) {
-      return "♾️ Lifetime";
+      return "Never";
     }
     if (!data.expiry) {
       return "Unknown";
@@ -1090,7 +1116,14 @@ export class BotCommandHandler {
   }
 
   private formatPlanLabel(keyType: RadonUserData["keyType"]): string {
-    return keyType === "LIFETIME" ? "Lifetime" : "Monthly";
+    return keyType === "LIFETIME" ? "Lifetime" : "Monthly (30 days)";
+  }
+
+  private resolveAccessStatus(user: RadonUserData): string {
+    if (user.keyType !== "LIFETIME" && user.expiry && user.expiry <= Date.now()) {
+      return "Expired";
+    }
+    return "Active";
   }
 
   private formatChannel(channelId: string | null): string {
@@ -1117,7 +1150,14 @@ export class BotCommandHandler {
   private formatUserListLine(user: RadonUserData): string {
     const expiry = this.formatExpiry(user);
     const identity = user.discordId ? `<@${user.discordId}>` : user.username;
-    return `${identity} | ${user.rank} | ${this.formatPlanLabel(user.keyType)} | ${expiry} | logins=${user.loginCount}`;
+    return `${identity} | ${this.formatPlanLabel(user.keyType)} | ${expiry} | logins=${user.loginCount}`;
+  }
+
+  private formatPlainKey(value: string | null | undefined): string {
+    if (!value || value.trim().length === 0) {
+      return "Unavailable for older generated keys. Generate or reissue a fresh key to enable direct retrieval.";
+    }
+    return `\`${value}\``;
   }
 
   private async getAccessFlags(interaction: ChatInputCommandInteraction, config: RuntimeConfig): Promise<{ isAdmin: boolean; isMod: boolean }> {
@@ -1207,20 +1247,6 @@ export class BotCommandHandler {
         ? payload.to_discord_id
         : null;
 
-    if (targetDiscordId) {
-      if (path === "/removeuser" || path === "/ban") {
-        await this.clearManagedRoles(interaction.guild, config, targetDiscordId);
-      } else {
-        const latestUser = await this.apiClient.adminGet<RadonUserData>(`/user/${targetDiscordId}`);
-        if (latestUser.success && latestUser.data) {
-          const member = await interaction.guild.members.fetch(targetDiscordId).catch(() => null);
-          if (member) {
-            await this.syncMemberAccessRoles(member, config, latestUser.data.rank, true);
-          }
-        }
-      }
-    }
-
     await this.sendGuildLog(
       interaction.guild,
       config,
@@ -1230,51 +1256,6 @@ export class BotCommandHandler {
         0x5865F2
       )
     );
-  }
-
-  private async syncMemberAccessRoles(member: GuildMember, config: RuntimeConfig, rank: string, hasAccess: boolean): Promise<string> {
-    const allManagedRoles = new Set<string>(splitIds(env.USER_ROLE_IDS));
-    for (const roleId of config.adminRoleIds) {
-      allManagedRoles.add(roleId);
-    }
-
-    const desiredRoles = new Set<string>();
-    if (hasAccess) {
-      for (const roleId of splitIds(env.USER_ROLE_IDS)) {
-        desiredRoles.add(roleId);
-      }
-      if (rank === "ADMIN" || rank === "OWNER") {
-        for (const roleId of config.adminRoleIds) {
-          desiredRoles.add(roleId);
-        }
-      }
-    }
-
-    const removableRoles = [...allManagedRoles].filter((roleId) => member.roles.cache.has(roleId) && !desiredRoles.has(roleId));
-    const missingRoles = [...desiredRoles].filter((roleId) => !member.roles.cache.has(roleId));
-
-    try {
-      if (removableRoles.length > 0) {
-        await member.roles.remove(removableRoles);
-      }
-      if (missingRoles.length > 0) {
-        await member.roles.add(missingRoles);
-      }
-      if (missingRoles.length === 0 && removableRoles.length === 0) {
-        return hasAccess ? "Roles already matched access." : "Managed roles were already clear.";
-      }
-      return `Added ${missingRoles.length} role(s), removed ${removableRoles.length} role(s).`;
-    } catch {
-      return "Role sync failed. Check bot permissions and role order.";
-    }
-  }
-
-  private async clearManagedRoles(guild: Guild, config: RuntimeConfig, discordId: string): Promise<void> {
-    const member = await guild.members.fetch(discordId).catch(() => null);
-    if (!member) {
-      return;
-    }
-    await this.syncMemberAccessRoles(member, config, "USER", false);
   }
 
   private async sendGuildLog(guild: Guild | null, config: RuntimeConfig, embed: EmbedBuilder): Promise<void> {

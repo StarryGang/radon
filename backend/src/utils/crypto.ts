@@ -29,6 +29,10 @@ export function hashSessionToken(token: string): string {
   return sha256Hex(token.trim());
 }
 
+export function hashChallengeToken(challenge: string): string {
+  return sha256Hex(challenge.trim());
+}
+
 export function hwidPrefix(hwidHash: string): string {
   return hwidHash.slice(0, 12);
 }

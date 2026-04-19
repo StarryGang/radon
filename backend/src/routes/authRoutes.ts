@@ -2,21 +2,30 @@ import { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
-import { authRateLimiter } from "../middleware/rateLimit.js";
+import { authActivateRateLimiter, authChallengeRateLimiter, authSignalRateLimiter, authValidateRateLimiter } from "../middleware/rateLimit.js";
 import { sessionAuth } from "../middleware/sessionAuth.js";
+import { AuthChallengeService } from "../services/AuthChallengeService.js";
 import { AuthService } from "../services/AuthService.js";
 import { UserService } from "../services/UserService.js";
 import { respondError, respondOk } from "../utils/api.js";
 
 const router = Router();
 const authService = new AuthService();
+const authChallengeService = new AuthChallengeService();
 const userService = new UserService();
+
+const challengeSchema = z.object({
+  action: z.enum(["ACTIVATE", "VALIDATE"]),
+  deviceId: z.string().min(16)
+});
 
 const activateSchema = z.object({
   key: z.string().min(1),
   hwid: z.string().min(16),
   deviceId: z.string().min(16),
   devicePublicKey: z.string().min(32),
+  challengeId: z.string().uuid(),
+  challenge: z.string().min(16),
   proof: z.string().min(32),
   timestamp: z.coerce.number()
 });
@@ -25,6 +34,8 @@ const validateSchema = z.object({
   token: z.string().min(1),
   hwid: z.string().min(16),
   deviceId: z.string().min(16),
+  challengeId: z.string().uuid(),
+  challenge: z.string().min(16),
   proof: z.string().min(32),
   timestamp: z.coerce.number()
 });
@@ -47,7 +58,21 @@ function clientIp(input: string | undefined, requestIp: string | undefined): str
   return input && input.trim().length > 0 ? input : requestIp ?? "0.0.0.0";
 }
 
-router.post("/activate", authRateLimiter, async (request, response) => {
+router.post("/challenge", authChallengeRateLimiter, async (request, response) => {
+  const parsed = challengeSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
+  }
+
+  const challenge = await authChallengeService.issue(
+    parsed.data.action,
+    parsed.data.deviceId,
+    request.ip ?? "0.0.0.0"
+  );
+  return respondOk(response, challenge, "CHALLENGE_OK");
+});
+
+router.post("/activate", authActivateRateLimiter, async (request, response) => {
   const parsed = activateSchema.safeParse(request.body);
   if (!parsed.success) {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
@@ -60,6 +85,8 @@ router.post("/activate", authRateLimiter, async (request, response) => {
     parsed.data.timestamp,
     parsed.data.deviceId,
     parsed.data.devicePublicKey,
+    parsed.data.challengeId,
+    parsed.data.challenge,
     parsed.data.proof
   );
   return response.status(result.state === "SUCCESS" ? 200 : 400).json({
@@ -71,7 +98,7 @@ router.post("/activate", authRateLimiter, async (request, response) => {
   });
 });
 
-router.post("/validate", authRateLimiter, async (request, response) => {
+router.post("/validate", authValidateRateLimiter, async (request, response) => {
   const parsed = validateSchema.safeParse(request.body);
   if (!parsed.success) {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
@@ -83,6 +110,8 @@ router.post("/validate", authRateLimiter, async (request, response) => {
     request.ip ?? "0.0.0.0",
     parsed.data.timestamp,
     parsed.data.deviceId,
+    parsed.data.challengeId,
+    parsed.data.challenge,
     parsed.data.proof
   );
   return response.status(result.valid ? 200 : 401).json({
@@ -94,7 +123,7 @@ router.post("/validate", authRateLimiter, async (request, response) => {
   });
 });
 
-router.post("/alert", authRateLimiter, async (request, response) => {
+router.post("/alert", authSignalRateLimiter, async (request, response) => {
   const parsed = alertSchema.safeParse(request.body);
   if (!parsed.success) {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
@@ -112,7 +141,7 @@ router.post("/alert", authRateLimiter, async (request, response) => {
   return respondOk(response, result, "ALERT_LOGGED");
 });
 
-router.post("/reset-hwid", authRateLimiter, async (request, response) => {
+router.post("/reset-hwid", authSignalRateLimiter, async (request, response) => {
   const parsed = resetSchema.safeParse(request.body);
   if (!parsed.success) {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
@@ -135,7 +164,9 @@ router.get("/status", async (_request, response) => {
   return respondOk(response, {
     salt: env.AUTH_HWID_SALT,
     environment: env.NODE_ENV,
-    activeSessionCount: sessions.rows[0].total as number
+    activeSessionCount: sessions.rows[0].total as number,
+    protocolVersion: 2,
+    challengeRequired: true
   });
 });
 

@@ -16,11 +16,13 @@ const envSchema = z.object({
   JWT_EXPIRY_MINUTES: z.coerce.number().default(12),
   SESSION_ABSOLUTE_HOURS: z.coerce.number().default(168),
   REQUEST_MAX_SKEW_MS: z.coerce.number().default(120000),
+  AUTH_CHALLENGE_TTL_MS: z.coerce.number().default(90000),
   DISCORD_ALERT_WEBHOOK_URL: z.string().url(),
   DISCORD_AUDIT_WEBHOOK_URL: z.string().url().optional(),
   ALLOWED_ORIGINS: z.string().default("*"),
   LOG_LEVEL: z.string().default("info"),
-  HASH_PEPPER: z.string().min(16)
+  HASH_PEPPER: z.string().min(16),
+  KEY_ESCROW_SECRET: z.string().min(16).optional()
 });
 
 const parsed = envSchema.safeParse(process.env);
