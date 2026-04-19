@@ -8,6 +8,8 @@ interface ApiEnvelope<T> {
   timestamp: number;
 }
 
+const REQUEST_TIMEOUT_MS = 12_000;
+
 export interface RadonUserData {
   username: string;
   rank: string;
@@ -51,16 +53,44 @@ export class RadonApiClient {
   }
 
   private async request<T>(method: string, path: string, body?: unknown, token?: string): Promise<ApiEnvelope<T>> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Admin-Secret": path.startsWith("/admin") ? this.adminSecret : "",
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      },
-      body: body === undefined ? undefined : JSON.stringify(body)
-    });
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          ...(path.startsWith("/admin") ? { "X-Admin-Secret": this.adminSecret } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal
+      });
 
-    return response.json() as Promise<ApiEnvelope<T>>;
+      const raw = await response.text();
+      try {
+        const parsed = JSON.parse(raw) as ApiEnvelope<T>;
+        return parsed;
+      } catch {
+        return {
+          success: false,
+          data: null,
+          error: raw && raw.trim().length > 0 ? raw.trim() : `API returned HTTP ${response.status}`,
+          code: "INVALID_RESPONSE",
+          timestamp: Date.now()
+        };
+      }
+    } catch (error) {
+      return {
+        success: false,
+        data: null,
+        error: error instanceof Error ? error.message : "Unable to reach Radon API",
+        code: "NETWORK_ERROR",
+        timestamp: Date.now()
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 }

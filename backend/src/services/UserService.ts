@@ -233,6 +233,36 @@ export class UserService {
     return mapRecord(result.rows[0]);
   }
 
+  async rebindHardware(userId: string, hwidHash: string, hwidPrefix: string, ipHash: string, ipPrefixHash: string): Promise<AuthenticatedUserRecord> {
+    const result = await pool.query(
+      `UPDATE users
+       SET hwid = $2,
+           hwid_prefix = $3,
+           hwid_bound_at = NOW(),
+           ip_last = $4,
+           ip_last_prefix_hash = $5,
+           last_login = NOW(),
+           login_count = login_count + 1
+       WHERE id = $1
+       RETURNING *`,
+      [userId, hwidHash, hwidPrefix, ipHash, ipPrefixHash]
+    );
+    return mapRecord(result.rows[0]);
+  }
+
+  async hasKnownDevice(userId: string, deviceIdHash: string): Promise<boolean> {
+    const result = await pool.query(
+      `SELECT 1
+       FROM sessions
+       WHERE user_id = $1
+         AND device_id_hash = $2
+       ORDER BY last_seen DESC
+       LIMIT 1`,
+      [userId, deviceIdHash]
+    );
+    return Boolean(result.rowCount);
+  }
+
   async clearSessionFields(userId: string): Promise<{ cleared: boolean }> {
     await pool.query("UPDATE sessions SET is_active = FALSE WHERE user_id = $1", [userId]);
     return { cleared: true };

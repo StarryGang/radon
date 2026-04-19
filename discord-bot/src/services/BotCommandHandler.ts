@@ -5,6 +5,8 @@ import {
   ButtonStyle,
   ChatInputCommandInteraction,
   EmbedBuilder,
+  Guild,
+  GuildMember,
   Message,
   REST,
   Routes,
@@ -40,6 +42,7 @@ type DownloadAccessResult = {
 
 export class BotCommandHandler {
   private readonly apiClient = new RadonApiClient();
+  private currentConfig: RuntimeConfig | null = null;
 
   constructor(private readonly runtimeConfig = new RuntimeConfigService()) {}
 
@@ -79,6 +82,7 @@ export class BotCommandHandler {
 
   async handleInteraction(interaction: ChatInputCommandInteraction): Promise<void> {
     const config = await this.runtimeConfig.load();
+    this.currentConfig = config;
     this.apiClient.setBaseUrl(config.apiUrl);
     try {
       const shouldContinue = await this.enforceChannelPolicy(interaction, config);
@@ -695,23 +699,7 @@ export class BotCommandHandler {
       return;
     }
 
-    const roleIds = new Set(splitIds(env.USER_ROLE_IDS));
-    if (result.data.rank === "ADMIN" || result.data.rank === "OWNER") {
-      for (const roleId of splitIds(env.ADMIN_ROLE_IDS)) {
-        roleIds.add(roleId);
-      }
-    }
-
-    let roleMessage = "No roles were configured to assign.";
-    const assignableRoles = [...roleIds].filter(Boolean);
-    if (assignableRoles.length > 0) {
-      try {
-        await member.roles.add(assignableRoles);
-        roleMessage = `Granted ${assignableRoles.length} server role${assignableRoles.length === 1 ? "" : "s"}.`;
-      } catch {
-        roleMessage = "Key redeemed, but role assignment failed. Check bot permissions and role order.";
-      }
-    }
+    const roleMessage = await this.syncMemberAccessRoles(member, config, result.data.rank, true);
 
     if (config.generalChannelId) {
       const channel = await interaction.guild.channels.fetch(config.generalChannelId).catch(() => null);
@@ -748,6 +736,12 @@ export class BotCommandHandler {
         }
       );
 
+    await this.sendGuildLog(
+      interaction.guild,
+      config,
+      this.embed("Redeem Completed", `${interaction.user.tag} linked a license. ${roleMessage}`, 0x57F287)
+    );
+
     await interaction.reply({ ephemeral: true, embeds: [embed] });
   }
 
@@ -777,6 +771,17 @@ export class BotCommandHandler {
 
     try {
       await user.send(`Radon access has been created for you.\nKey: \`${result.data.key}\`\nPlan: ${result.data.user.keyType === "LIFETIME" ? "♾️ Lifetime" : `Monthly (${days} days)`}`);
+      if (interaction.guild) {
+        const member = await interaction.guild.members.fetch(user.id).catch(() => null);
+        if (member) {
+          await this.syncMemberAccessRoles(member, this.currentConfig ?? await this.runtimeConfig.load(), result.data.user.rank, true);
+        }
+      }
+      await this.sendGuildLog(
+        interaction.guild,
+        this.currentConfig ?? await this.runtimeConfig.load(),
+        this.embed("User Added", `${interaction.user.tag} created access for ${user.tag}.`, 0x57F287)
+      );
       await interaction.reply({ ephemeral: true, embeds: [this.embed("User added", `Key sent to ${user.tag}`, 0x57F287)] });
     } catch {
       await interaction.reply({
@@ -957,8 +962,17 @@ export class BotCommandHandler {
 
   private async handleDirectMessage(interaction: ChatInputCommandInteraction): Promise<void> {
     const user = this.requiredUser(interaction, "user");
-    await user.send(interaction.options.getString("message", true));
-    await interaction.reply({ ephemeral: true, embeds: [this.embed("DM sent", `Delivered to ${user.tag}.`, 0x57F287)] });
+    try {
+      await user.send(interaction.options.getString("message", true));
+      await this.sendGuildLog(
+        interaction.guild,
+        this.currentConfig ?? await this.runtimeConfig.load(),
+        this.embed("Direct Message", `${interaction.user.tag} sent a DM to ${user.tag}.`, 0x5865F2)
+      );
+      await interaction.reply({ ephemeral: true, embeds: [this.embed("DM sent", `Delivered to ${user.tag}.`, 0x57F287)] });
+    } catch {
+      await interaction.reply({ ephemeral: true, embeds: [this.embed("DM failed", `Could not deliver a DM to ${user.tag}.`, 0xED4245)] });
+    }
   }
 
   private async handleMassBan(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -1053,6 +1067,9 @@ export class BotCommandHandler {
 
   private async handleMutation(interaction: ChatInputCommandInteraction, path: string, body: unknown, title: string, description: string): Promise<void> {
     const result = await this.apiClient.adminPost(path, body);
+    if (result.success) {
+      await this.afterMutation(interaction, this.currentConfig ?? await this.runtimeConfig.load(), path, body);
+    }
     await interaction.reply({
       ephemeral: true,
       embeds: [this.embed(title, result.success ? description : (result.error ?? "Unknown error"), result.success ? 0x57F287 : 0xED4245)]
@@ -1060,7 +1077,10 @@ export class BotCommandHandler {
   }
 
   private formatExpiry(data: RadonUserData): string {
-    if (data.keyType === "LIFETIME") {
+    if ("LIFETIME" === data.keyType) {
+      return "Lifetime";
+    }
+    if (false) {
       return "♾️ Lifetime";
     }
     if (!data.expiry) {
@@ -1173,5 +1193,102 @@ export class BotCommandHandler {
 
     const adminRoles = new Set(config.adminRoleIds);
     return roleIds.some((roleId) => adminRoles.has(roleId));
+  }
+
+  private async afterMutation(interaction: ChatInputCommandInteraction, config: RuntimeConfig, path: string, body: unknown): Promise<void> {
+    if (!interaction.guild || !body || typeof body !== "object") {
+      return;
+    }
+
+    const payload = body as Record<string, unknown>;
+    const targetDiscordId = typeof payload.discord_id === "string"
+      ? payload.discord_id
+      : typeof payload.to_discord_id === "string"
+        ? payload.to_discord_id
+        : null;
+
+    if (targetDiscordId) {
+      if (path === "/removeuser" || path === "/ban") {
+        await this.clearManagedRoles(interaction.guild, config, targetDiscordId);
+      } else {
+        const latestUser = await this.apiClient.adminGet<RadonUserData>(`/user/${targetDiscordId}`);
+        if (latestUser.success && latestUser.data) {
+          const member = await interaction.guild.members.fetch(targetDiscordId).catch(() => null);
+          if (member) {
+            await this.syncMemberAccessRoles(member, config, latestUser.data.rank, true);
+          }
+        }
+      }
+    }
+
+    await this.sendGuildLog(
+      interaction.guild,
+      config,
+      this.embed(
+        "Staff Action",
+        `${interaction.user.tag} ran \`${path}\`${targetDiscordId ? ` for \`${targetDiscordId}\`` : ""}.`,
+        0x5865F2
+      )
+    );
+  }
+
+  private async syncMemberAccessRoles(member: GuildMember, config: RuntimeConfig, rank: string, hasAccess: boolean): Promise<string> {
+    const allManagedRoles = new Set<string>(splitIds(env.USER_ROLE_IDS));
+    for (const roleId of config.adminRoleIds) {
+      allManagedRoles.add(roleId);
+    }
+
+    const desiredRoles = new Set<string>();
+    if (hasAccess) {
+      for (const roleId of splitIds(env.USER_ROLE_IDS)) {
+        desiredRoles.add(roleId);
+      }
+      if (rank === "ADMIN" || rank === "OWNER") {
+        for (const roleId of config.adminRoleIds) {
+          desiredRoles.add(roleId);
+        }
+      }
+    }
+
+    const removableRoles = [...allManagedRoles].filter((roleId) => member.roles.cache.has(roleId) && !desiredRoles.has(roleId));
+    const missingRoles = [...desiredRoles].filter((roleId) => !member.roles.cache.has(roleId));
+
+    try {
+      if (removableRoles.length > 0) {
+        await member.roles.remove(removableRoles);
+      }
+      if (missingRoles.length > 0) {
+        await member.roles.add(missingRoles);
+      }
+      if (missingRoles.length === 0 && removableRoles.length === 0) {
+        return hasAccess ? "Roles already matched access." : "Managed roles were already clear.";
+      }
+      return `Added ${missingRoles.length} role(s), removed ${removableRoles.length} role(s).`;
+    } catch {
+      return "Role sync failed. Check bot permissions and role order.";
+    }
+  }
+
+  private async clearManagedRoles(guild: Guild, config: RuntimeConfig, discordId: string): Promise<void> {
+    const member = await guild.members.fetch(discordId).catch(() => null);
+    if (!member) {
+      return;
+    }
+    await this.syncMemberAccessRoles(member, config, "USER", false);
+  }
+
+  private async sendGuildLog(guild: Guild | null, config: RuntimeConfig, embed: EmbedBuilder): Promise<void> {
+    if (!guild) {
+      return;
+    }
+
+    const channelIds = [config.logsChannelId, config.alertsChannelId, config.generalChannelId].filter(Boolean) as string[];
+    for (const channelId of channelIds) {
+      const channel = await guild.channels.fetch(channelId).catch(() => null);
+      if (channel && channel.isTextBased()) {
+        await channel.send({ embeds: [embed] }).catch(() => null);
+        return;
+      }
+    }
   }
 }

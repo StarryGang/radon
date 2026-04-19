@@ -33,6 +33,14 @@ client.on(Events.MessageCreate, async (message) => {
   await handler.handleMessage(message);
 });
 
+client.on(Events.Error, (error) => {
+  logger.error(`Discord client error: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+});
+
+client.on(Events.Warn, (warning) => {
+  logger.warn(`Discord client warning: ${warning}`);
+});
+
 client.login(env.DISCORD_BOT_TOKEN).catch((error) => {
   logger.error(`Discord login failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
   process.exit(1);

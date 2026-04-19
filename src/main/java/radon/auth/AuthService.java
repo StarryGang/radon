@@ -27,6 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,6 +36,7 @@ public final class AuthService {
     private static final long HEARTBEAT_INTERVAL_MS = Duration.ofSeconds(45).toMillis();
     private static final long HEARTBEAT_RETRY_MS = Duration.ofSeconds(15).toMillis();
     private static final long HEARTBEAT_GRACE_MS = Duration.ofMinutes(2).toMillis();
+    private static final int MAX_HARD_VALIDATION_FAILURES = 3;
     private static volatile AuthService instance;
 
     private final AuthApiClient apiClient;
@@ -55,6 +57,7 @@ public final class AuthService {
     private final AtomicBoolean warningPending = new AtomicBoolean(false);
     private final AtomicBoolean exitScheduled = new AtomicBoolean(false);
     private final AtomicBoolean validationInFlight = new AtomicBoolean(false);
+    private final AtomicInteger hardValidationFailures = new AtomicInteger(0);
     private final AtomicLong exitAtMillis = new AtomicLong(-1L);
     private final AtomicLong nextHeartbeatAt = new AtomicLong(0L);
     private final AtomicLong lastSuccessfulValidationAt = new AtomicLong(0L);
@@ -322,8 +325,7 @@ public final class AuthService {
                 return;
             }
 
-            clearAuthState("Session expired. Enter your license key.");
-            launchState.set(LaunchAuthState.AUTH_REQUIRED);
+            handleHardValidationFailure(validation.reason());
         } catch (Exception exception) {
             storageService.appendLog("HEARTBEAT_ERROR|" + exception.getClass().getSimpleName());
             handleHeartbeatFailure("NETWORK_ERROR");
@@ -362,6 +364,7 @@ public final class AuthService {
         storageService.writeState(refreshed);
         localState.set(refreshed);
         queueExpiryWarningIfNeeded(userData);
+        hardValidationFailures.set(0);
         markAuthenticated("Authenticated successfully");
         statusMessage.set(userData.keyType() == KeyType.LIFETIME ? "Authenticated - Lifetime" : "Authenticated successfully");
         return launchState.get();
@@ -425,6 +428,7 @@ public final class AuthService {
                 storageService.writeState(persisted);
                 localState.set(persisted);
                 queueExpiryWarningIfNeeded(result.user());
+                hardValidationFailures.set(0);
                 markAuthenticated("Activation successful");
                 statusMessage.set(result.user().keyType() == KeyType.LIFETIME ? "Authenticated - Lifetime" : "Activation successful");
                 return result;
@@ -549,6 +553,7 @@ public final class AuthService {
         warningPending.set(false);
         nextHeartbeatAt.set(0L);
         lastSuccessfulValidationAt.set(0L);
+        hardValidationFailures.set(0);
         statusMessage.set(message);
     }
 
@@ -581,6 +586,51 @@ public final class AuthService {
 
         statusMessage.set(isNetworkError(reason) ? "Revalidating session..." : "Session check failed");
         nextHeartbeatAt.set(now + HEARTBEAT_RETRY_MS);
+    }
+
+    private void handleHardValidationFailure(String reason) {
+        int failures = hardValidationFailures.incrementAndGet();
+        if (failures < MAX_HARD_VALIDATION_FAILURES) {
+            statusMessage.set(resolveRetryMessage(reason));
+            nextHeartbeatAt.set(System.currentTimeMillis() + HEARTBEAT_RETRY_MS);
+            return;
+        }
+
+        clearAuthState(resolveFailureMessage(reason));
+        launchState.set(LaunchAuthState.AUTH_REQUIRED);
+    }
+
+    private String resolveRetryMessage(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return "Rechecking secure session...";
+        }
+
+        String normalized = reason.toUpperCase(Locale.ROOT);
+        if (normalized.contains("HWID") || normalized.contains("DEVICE")) {
+            return "Rechecking device session...";
+        }
+        if (normalized.contains("TOKEN")) {
+            return "Refreshing secure session...";
+        }
+        return "Rechecking secure session...";
+    }
+
+    private String resolveFailureMessage(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return "Session expired. Enter your license key.";
+        }
+
+        String normalized = reason.toUpperCase(Locale.ROOT);
+        if (normalized.contains("HWID") || normalized.contains("DEVICE")) {
+            return "Device verification changed. Enter your license key.";
+        }
+        if (normalized.contains("EXPIRED") || normalized.contains("SESSION")) {
+            return "Session expired. Enter your license key.";
+        }
+        if (normalized.contains("TOKEN")) {
+            return "Session changed. Re-authenticate to continue.";
+        }
+        return "Session expired. Enter your license key.";
     }
 
     private boolean isNetworkError(String reason) {

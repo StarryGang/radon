@@ -41,6 +41,7 @@ export class AuthService {
   ): Promise<AuthResult> {
     const normalizedKey = normalizeLicenseKey(licenseKey);
     const hwidHash = hashHwid(hwid);
+    const deviceIdHash = hashDeviceId(deviceId);
     const ipHash = hashIp(ip);
     const ipPrefixHash = hashIpPrefix(ip);
 
@@ -62,7 +63,7 @@ export class AuthService {
       return this.failure(BANNED, boundUser.ban_reason ?? "Access blocked");
     }
 
-    if (boundUser?.hwid && boundUser.hwid !== hwidHash) {
+    if (boundUser?.hwid && boundUser.hwid !== hwidHash && !(await this.userService.hasKnownDevice(boundUser.id, deviceIdHash))) {
       await this.logService.write(boundUser.id, hwidHash, ipHash, "FAIL", HWID_MISMATCH, "Activation HWID mismatch", ipPrefixHash);
       return this.failure(HWID_MISMATCH, "HWID mismatch - contact support");
     }
@@ -78,7 +79,9 @@ export class AuthService {
         return this.failure(EXPIRED, "Subscription expired");
       }
 
-      const resumedUser = await this.userService.updateLoginMetadata(boundUser.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash);
+      const resumedUser = boundUser.hwid && boundUser.hwid !== hwidHash
+        ? await this.userService.rebindHardware(boundUser.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash)
+        : await this.userService.updateLoginMetadata(boundUser.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash);
       const resumedSession = await this.createSession(
         resumedUser.id,
         resumedUser.discord_id,
@@ -87,6 +90,17 @@ export class AuthService {
         deviceId,
         devicePublicKey
       );
+      if (boundUser.hwid && boundUser.hwid !== hwidHash) {
+        await this.webhookService.sendAudit({
+          title: "Known Device HWID Rebound",
+          color: 0xFEE75C,
+          fields: [
+            { name: "User", value: resumedUser.username, inline: true },
+            { name: "Previous HWID", value: hwidPrefix(boundUser.hwid), inline: true },
+            { name: "New HWID", value: hwidPrefix(hwidHash), inline: true }
+          ]
+        }).catch(() => undefined);
+      }
       await this.logService.write(resumedUser.id, hwidHash, ipHash, "LOGIN", SUCCESS, "Recovered activation session", ipPrefixHash);
 
       return {
@@ -229,27 +243,43 @@ export class AuthService {
     }
 
     const binding = await this.hwidService.validateBinding(user.id, hwidHash);
+    let effectiveUser = user;
     if (!binding.valid && binding.mismatch) {
-      await this.logService.write(user.id, hwidHash, ipHash, "FAIL", HWID_MISMATCH, "HWID mismatch on validate", ipPrefixHash);
-      return { valid: false, userData: null, newToken: null, reason: HWID_MISMATCH };
+      const knownDevice = await this.userService.hasKnownDevice(user.id, deviceIdHash);
+      if (!knownDevice) {
+        await this.logService.write(user.id, hwidHash, ipHash, "FAIL", HWID_MISMATCH, "HWID mismatch on validate", ipPrefixHash);
+        return { valid: false, userData: null, newToken: null, reason: HWID_MISMATCH };
+      }
+
+      effectiveUser = await this.userService.rebindHardware(user.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash);
+      await this.webhookService.sendAudit({
+        title: "Session HWID Rebound",
+        color: 0xFEE75C,
+        fields: [
+          { name: "User", value: effectiveUser.username, inline: true },
+          { name: "Session", value: session.session_id, inline: true },
+          { name: "New HWID", value: hwidPrefix(hwidHash), inline: true }
+        ]
+      }).catch(() => undefined);
+    } else {
+      effectiveUser = await this.userService.updateLoginMetadata(user.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash);
     }
 
-    await this.userService.updateLoginMetadata(user.id, hwidHash, hwidPrefix(hwidHash), ipHash, ipPrefixHash);
     const rotatedSession = await this.rotateSession(
       session.session_id,
-      user.id,
-      user.discord_id,
-      user.rank,
+      effectiveUser.id,
+      effectiveUser.discord_id,
+      effectiveUser.rank,
       ipHash,
       deviceId,
       session.device_public_key,
       session.absolute_expires_at
     );
-    await this.logService.write(user.id, hwidHash, ipHash, "LOGIN", SUCCESS, "Token validation success", ipPrefixHash);
+    await this.logService.write(effectiveUser.id, hwidHash, ipHash, "LOGIN", SUCCESS, "Token validation success", ipPrefixHash);
 
     return {
       valid: true,
-      userData: this.userService.toUserData(user),
+      userData: this.userService.toUserData(effectiveUser),
       newToken: rotatedSession.token,
       reason: "VALID"
     };

@@ -10,9 +10,12 @@ import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 public final class HWIDService {
@@ -29,17 +32,23 @@ public final class HWIDService {
     }
 
     private String buildRawFingerprint() {
-        List<String> pieces = new ArrayList<>();
-        pieces.add("mac:" + firstNonBlank(readMacAddress(), safe("unknown-mac")));
-        pieces.add("cpu:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty ProcessorId)"), safe("PROCESSOR_IDENTIFIER")));
-        pieces.add("disk:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_DiskDrive | Select-Object -First 1 -ExpandProperty SerialNumber)"), safe("SystemDrive")));
-        pieces.add("board:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_ComputerSystemProduct | Select-Object -ExpandProperty UUID)"), safe("COMPUTERNAME")));
-        return String.join("|", pieces);
+        List<String> parts = new ArrayList<>();
+        parts.add("machine-guid:" + firstNonBlank(readMachineGuid(), safe("COMPUTERNAME")));
+        parts.add("board-uuid:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_ComputerSystemProduct | Select-Object -ExpandProperty UUID)"), safe("COMPUTERNAME")));
+        parts.add("board-serial:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_BaseBoard | Select-Object -First 1 -ExpandProperty SerialNumber)"), safe("COMPUTERNAME")));
+        parts.add("bios-serial:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_BIOS | Select-Object -First 1 -ExpandProperty SerialNumber)"), safe("COMPUTERNAME")));
+        parts.add("cpu:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty ProcessorId)"), safe("PROCESSOR_IDENTIFIER")));
+        parts.add("disk:" + firstNonBlank(runPowerShell("(Get-CimInstance Win32_DiskDrive | Select-Object -First 1 -ExpandProperty SerialNumber)"), safe("SystemDrive")));
+        parts.add("macs:" + firstNonBlank(readMacAddresses(), safe("unknown-mac")));
+        return String.join("|", parts);
     }
 
-    private String readMacAddress() {
+    private String readMacAddresses() {
         try {
-            for (NetworkInterface networkInterface : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+            List<NetworkInterface> interfaces = Collections.list(NetworkInterface.getNetworkInterfaces());
+            interfaces.sort(Comparator.comparing(NetworkInterface::getName, String.CASE_INSENSITIVE_ORDER));
+            Set<String> values = new LinkedHashSet<>();
+            for (NetworkInterface networkInterface : interfaces) {
                 if (networkInterface == null || networkInterface.isLoopback() || networkInterface.isVirtual()) {
                     continue;
                 }
@@ -56,11 +65,18 @@ public final class HWIDService {
                     }
                     builder.append(String.format(Locale.ROOT, "%02X", value));
                 }
-                return builder.toString();
+                values.add(builder.toString());
+            }
+            if (!values.isEmpty()) {
+                return String.join(",", values);
             }
         } catch (Exception ignored) {
         }
         return "";
+    }
+
+    private String readMachineGuid() {
+        return runPowerShell("Get-ItemPropertyValue -Path 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography' -Name 'MachineGuid'");
     }
 
     private String runPowerShell(String expression) {
