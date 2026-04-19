@@ -1,5 +1,6 @@
 package radon;
 
+import radon.auth.AuthService;
 import radon.manager.EventManager;
 import radon.module.ModuleManager;
 import radon.util.NotificationOverlay;
@@ -27,7 +28,14 @@ public final class Radon {
     }
 
     public void tickClient() {
+        if (!hasRuntimeAccess()) {
+            return;
+        }
         MODULE_MANAGER.tick();
+    }
+
+    public void lockdownForAuth() {
+        MODULE_MANAGER.disableAllForAuthLockdown();
     }
 
     public ModuleManager getModuleManager() {
@@ -40,5 +48,10 @@ public final class Radon {
 
     public static Path getConfigDirectory() {
         return FabricLoader.getInstance().getConfigDir().resolve("radon");
+    }
+
+    public static boolean hasRuntimeAccess() {
+        AuthService service = AuthService.getInstance();
+        return service != null && service.isAuthenticated();
     }
 }

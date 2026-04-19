@@ -49,6 +49,10 @@ public class Module implements Serializable {
             return;
         }
 
+        if (enabled && category != Category.CLIENT && !Radon.hasRuntimeAccess()) {
+            return;
+        }
+
         if (this.enabled == enabled) {
             return;
         }

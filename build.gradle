@@ -19,6 +19,7 @@ dependencies {
     mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
     modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    implementation "com.google.code.gson:gson:2.11.0"
     implementation "org.lwjgl:lwjgl-nanovg:3.3.3"
     runtimeOnly "org.lwjgl:lwjgl-nanovg:3.3.3:natives-windows"
 }

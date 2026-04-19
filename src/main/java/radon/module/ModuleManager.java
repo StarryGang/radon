@@ -155,6 +155,10 @@ public final class ModuleManager {
     }
 
     public void tick() {
+        if (!Radon.hasRuntimeAccess()) {
+            return;
+        }
+
         for (Module module : modules) {
             if (module.isEnabled()) {
                 module.tick();
@@ -172,14 +176,21 @@ public final class ModuleManager {
             return;
         }
 
+        boolean runtimeAuthorized = Radon.hasRuntimeAccess();
         for (Module module : modules) {
             if (!module.isBoundTo(event.key)) {
                 continue;
             }
 
             if ("ClickGUI".equalsIgnoreCase(module.getName())) {
-                toggleClickGui();
-                event.cancel();
+                if (runtimeAuthorized) {
+                    toggleClickGui();
+                    event.cancel();
+                }
+                return;
+            }
+
+            if (!runtimeAuthorized) {
                 return;
             }
 
@@ -232,6 +243,14 @@ public final class ModuleManager {
         }
 
         return null;
+    }
+
+    public void disableAllForAuthLockdown() {
+        for (Module module : modules) {
+            if (!module.isLocked() && module.isEnabled()) {
+                module.setEnabled(false);
+            }
+        }
     }
 
     private void registerCategory(Category category, Module... categoryModules) {
