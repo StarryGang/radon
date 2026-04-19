@@ -1,0 +1,25 @@
+{
+    "required": true,
+    "package": "radon.mixin",
+    "compatibilityLevel": "JAVA_21",
+    "mixins": [
+        "CameraMixin",
+        "ChunkOcclusionDataBuilderMixin",
+        "ClientConnectionMixin",
+        "ClientPlayerInteractionManagerMixin",
+        "ClientPlayNetworkHandlerMixin",
+        "EntityMixin",
+        "GameRendererMixin",
+        "HandledScreenMixin",
+        "InGameHudMixin",
+        "KeyboardMixin",
+        "MinecraftClientAccessor",
+        "MinecraftClientMixin",
+        "MouseMixin",
+        "TextVisitFactoryMixin",
+        "WorldChunkMixin"
+    ],
+    "injectors": {
+        "defaultRequire": 1
+    }
+}

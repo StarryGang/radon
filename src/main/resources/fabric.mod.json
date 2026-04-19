@@ -1,0 +1,27 @@
+{
+    "schemaVersion": 1,
+    "id": "radon",
+    "version": "${version}",
+    "name": "Radon",
+    "description": "Radon utility client for Minecraft",
+    "authors": [
+        "Radon Team"
+    ],
+    "contact": {},
+    "license": "All Rights Reserved",
+    "environment": "client",
+    "entrypoints": {
+        "main": [
+            "radon.Main"
+        ]
+    },
+    "mixins": [
+        "radon.mixins.json"
+    ],
+    "depends": {
+        "fabricloader": ">=${loader_version}",
+        "minecraft": "~${minecraft_version}",
+        "java": ">=21",
+        "fabric-api": "*"
+    }
+}
