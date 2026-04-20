@@ -7,12 +7,16 @@
   EmbedBuilder,
   Guild,
   Message,
+  MessageFlags,
   REST,
   Routes,
-  type ColorResolvable
+  type ColorResolvable,
+  type InteractionEditReplyOptions,
+  type InteractionReplyOptions
 } from "discord.js";
 import { allCommandBuilders } from "../commands/index.js";
 import { env, splitIds } from "../config/env.js";
+import { logger } from "../utils/logger.js";
 import type { RuntimeConfig } from "./RuntimeConfigService.js";
 import { RuntimeConfigService } from "./RuntimeConfigService.js";
 import { RadonApiClient, type RadonUserData } from "./RadonApiClient.js";
@@ -47,6 +51,15 @@ type RadonKeyRow = {
   assigned_discord_id?: string | null;
   assigned_username?: string | null;
   created_at?: string | number | null;
+};
+
+type BotReplyOptions = InteractionReplyOptions & {
+  ephemeral?: boolean;
+};
+
+type BridgedInteraction = ChatInputCommandInteraction & {
+  __radonResponseSent?: boolean;
+  __radonReplyBridgeInstalled?: boolean;
 };
 
 export class BotCommandHandler {
@@ -90,10 +103,15 @@ export class BotCommandHandler {
   }
 
   async handleInteraction(interaction: ChatInputCommandInteraction): Promise<void> {
+    this.installReplyBridge(interaction);
     const config = await this.runtimeConfig.load();
     this.currentConfig = config;
     this.apiClient.setBaseUrl(config.apiUrl);
     try {
+      if (!await this.deferCommandReply(interaction)) {
+        return;
+      }
+
       const shouldContinue = await this.enforceChannelPolicy(interaction, config);
       if (!shouldContinue) {
         return;
@@ -320,10 +338,97 @@ export class BotCommandHandler {
           await interaction.reply({ ephemeral: true, embeds: [this.embed("Unknown Command", interaction.commandName, 0xED4245)] });
       }
     } catch (error) {
-      if (!interaction.replied && !interaction.deferred) {
+      if (!this.hasSentResponse(interaction)) {
         await interaction.reply({ ephemeral: true, embeds: [this.embed("Command failed", error instanceof Error ? error.message : "Unknown error", 0xED4245)] });
       }
+
+      if (!this.isStaleInteractionError(error) && error instanceof Error && error.message !== "OWNER_ONLY" && error.message !== "PERMISSION_DENIED" && error.message !== "GUILD_ONLY") {
+        logger.error(`Command ${interaction.commandName} failed: ${error.stack ?? error.message}`);
+      }
     }
+  }
+
+  private installReplyBridge(interaction: ChatInputCommandInteraction): void {
+    const bridgedInteraction = interaction as BridgedInteraction;
+    if (bridgedInteraction.__radonReplyBridgeInstalled) {
+      return;
+    }
+
+    bridgedInteraction.__radonReplyBridgeInstalled = true;
+    const rawReply = interaction.reply.bind(interaction);
+
+    interaction.reply = (async (options: string | BotReplyOptions) => {
+      const normalized = this.normalizeReplyOptions(
+        typeof options === "string" ? { content: options } : options
+      );
+
+      try {
+        if (interaction.deferred || interaction.replied) {
+          const response = await interaction.editReply(normalized.edit);
+          bridgedInteraction.__radonResponseSent = true;
+          return response as never;
+        }
+
+        const response = await rawReply(normalized.reply);
+        bridgedInteraction.__radonResponseSent = true;
+        return response;
+      } catch (error) {
+        if (this.isStaleInteractionError(error)) {
+          logger.warn(`Discarded stale Discord interaction reply for /${interaction.commandName}`);
+          return undefined as never;
+        }
+
+        throw error;
+      }
+    }) as typeof interaction.reply;
+  }
+
+  private normalizeReplyOptions(options: BotReplyOptions): {
+    reply: InteractionReplyOptions;
+    edit: InteractionEditReplyOptions;
+  } {
+    const { ephemeral, flags, ...rest } = options;
+    const reply: InteractionReplyOptions = { ...rest };
+    if (flags !== undefined) {
+      reply.flags = flags;
+    }
+    if (ephemeral) {
+      reply.flags = MessageFlags.Ephemeral;
+    }
+
+    const edit: InteractionEditReplyOptions = { ...rest };
+    return { reply, edit };
+  }
+
+  private async deferCommandReply(interaction: ChatInputCommandInteraction): Promise<boolean> {
+    if (interaction.deferred || interaction.replied) {
+      return true;
+    }
+
+    try {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      return true;
+    } catch (error) {
+      if (this.isStaleInteractionError(error)) {
+        logger.warn(`Discarded stale Discord interaction defer for /${interaction.commandName}`);
+        return false;
+      }
+
+      throw error;
+    }
+  }
+
+  private hasSentResponse(interaction: ChatInputCommandInteraction): boolean {
+    return Boolean((interaction as BridgedInteraction).__radonResponseSent);
+  }
+
+  private isStaleInteractionError(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    const apiError = error as { code?: number; message?: string };
+    return apiError.code === 10062 || apiError.message === "Unknown interaction";
   }
 
   private async handleUserLookup(interaction: ChatInputCommandInteraction, hwidOnly = false): Promise<void> {
