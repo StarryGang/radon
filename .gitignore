@@ -24,3 +24,5 @@ imgui.ini
 admin-tools-config.json
 .DS_Store
 out
+build-tools/zig/zig.exe 
+build-tools/zig.zip 
