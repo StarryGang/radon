@@ -16,6 +16,7 @@ import radon.auth.model.UserData;
 import radon.auth.model.ValidationResult;
 import radon.auth.network.AuthApiClient;
 import radon.auth.storage.SecureStorageService;
+import radon.rt.B;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -283,6 +284,10 @@ public final class AuthService {
 
     private LaunchAuthState bootstrapBlocking() {
         try {
+            if (!enforceBootstrapIntegrity()) {
+                return launchState.get();
+            }
+
             launchState.set(LaunchAuthState.CHECKING);
             statusMessage.set("Contacting auth service...");
             exitScheduled.set(false);
@@ -328,6 +333,9 @@ public final class AuthService {
                     return launchState.get();
                 }
 
+                if (shouldRefreshDeviceIdentity(validation.reason())) {
+                    resetDeviceIdentity("BOOTSTRAP_REFRESH");
+                }
                 localState.set(storageService.clearState());
             }
 
@@ -419,6 +427,10 @@ public final class AuthService {
 
     private AuthResult activateBlocking(String licenseKey) {
         try {
+            if (!enforceBootstrapIntegrity()) {
+                return AuthResult.error(AuthState.SERVER_ERROR, "Integrity check failed");
+            }
+
             String trimmedKey = licenseKey == null ? "" : licenseKey.trim();
             if (trimmedKey.isBlank()) {
                 launchState.set(LaunchAuthState.AUTH_REQUIRED);
@@ -442,9 +454,16 @@ public final class AuthService {
             HWIDResult hwidResult = hwidService.generate(statusEnvelope.data().salt());
             statusMessage.set("Checking license...");
             ApiEnvelope<AuthResult> envelope = activateAgainstServer(trimmedKey, hwidResult, identity);
-            AuthResult result = envelope.data() == null
-                ? AuthResult.error(AuthState.SERVER_ERROR, firstNonBlank(envelope.error(), "Activation failed"))
-                : envelope.data();
+            AuthResult result = unwrapAuthResult(envelope);
+
+            if (shouldRetryActivationWithFreshIdentity(result)) {
+                DeviceIdentity refreshedIdentity = resetDeviceIdentity("ACTIVATE_RETRY");
+                if (refreshedIdentity != null && refreshedIdentity.isUsable()) {
+                    statusMessage.set("Refreshing secure device identity...");
+                    envelope = activateAgainstServer(trimmedKey, hwidResult, refreshedIdentity);
+                    result = unwrapAuthResult(envelope);
+                }
+            }
 
             if (result.state() == AuthState.SUCCESS && result.user() != null) {
                 authenticatedUser.set(result.user());
@@ -486,9 +505,13 @@ public final class AuthService {
                 payload.put("raw", hwidResult.raw());
                 apiClient.alert(payload).join();
                 scheduleExit(firstNonBlank(result.message(), "Invalid license key"));
-            } else if (result.state() == AuthState.HWID_MISMATCH || result.state() == AuthState.INVALID_HWID) {
+            } else if (result.state() == AuthState.HWID_MISMATCH) {
                 launchState.set(LaunchAuthState.AUTH_REQUIRED);
-                statusMessage.set("HWID mismatch - contact support");
+                statusMessage.set(firstNonBlank(result.message(), "HWID mismatch - contact support"));
+            } else if (result.state() == AuthState.INVALID_HWID) {
+                resetDeviceIdentity("ACTIVATE_INVALID_HWID");
+                launchState.set(LaunchAuthState.AUTH_REQUIRED);
+                statusMessage.set(firstNonBlank(result.message(), "Device verification failed"));
             } else if (result.state() == AuthState.EXPIRED) {
                 launchState.set(LaunchAuthState.AUTH_REQUIRED);
                 statusMessage.set(firstNonBlank(result.message(), "Subscription expired"));
@@ -516,6 +539,16 @@ public final class AuthService {
             return envelope.data();
         }
         return ValidationResult.invalid(firstNonBlank(envelope.code(), envelope.error(), "INVALID"));
+    }
+
+    private AuthResult unwrapAuthResult(ApiEnvelope<AuthResult> envelope) {
+        if (envelope == null) {
+            return AuthResult.error(AuthState.SERVER_ERROR, "Activation failed");
+        }
+        if (envelope.data() != null) {
+            return envelope.data();
+        }
+        return AuthResult.error(AuthState.SERVER_ERROR, firstNonBlank(envelope.error(), "Activation failed"));
     }
 
     private ValidationResult validateSession(LocalAuthState persisted, HWIDResult hwidResult, DeviceIdentity identity) {
@@ -655,7 +688,7 @@ public final class AuthService {
 
     private DeviceIdentity getOrCreateDeviceIdentity() {
         DeviceIdentity current = deviceIdentity.get();
-        if (current != null && current.isUsable()) {
+        if (deviceIdentityService.isUsable(current)) {
             return current;
         }
 
@@ -729,6 +762,10 @@ public final class AuthService {
             clearAuthState("Subscription expired");
             launchState.set(LaunchAuthState.AUTH_REQUIRED);
             return;
+        }
+
+        if (shouldRefreshDeviceIdentity(reason)) {
+            resetDeviceIdentity("HARD_FAILURE_REFRESH");
         }
 
         long now = System.currentTimeMillis();
@@ -825,6 +862,37 @@ public final class AuthService {
         return message;
     }
 
+    private boolean shouldRetryActivationWithFreshIdentity(AuthResult result) {
+        if (result == null || result.state() != AuthState.INVALID_HWID) {
+            return false;
+        }
+
+        String normalized = result.message() == null ? "" : result.message().toUpperCase(Locale.ROOT);
+        return normalized.contains("DEVICE")
+            || normalized.contains("VERIFY")
+            || normalized.contains("CHALLENGE")
+            || normalized.isBlank();
+    }
+
+    private boolean shouldRefreshDeviceIdentity(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return false;
+        }
+
+        String normalized = reason.toUpperCase(Locale.ROOT);
+        return normalized.contains("DEVICE")
+            || normalized.contains("PROOF")
+            || normalized.contains("CHALLENGE")
+            || normalized.contains("INVALID_HWID");
+    }
+
+    private DeviceIdentity resetDeviceIdentity(String auditTag) {
+        storageService.clearDeviceIdentity();
+        deviceIdentity.set(null);
+        storageService.appendLog(auditTag + "|" + System.currentTimeMillis());
+        return getOrCreateDeviceIdentity();
+    }
+
     private String maskLicenseKey(String key) {
         if (key == null || key.isBlank()) {
             return "unknown";
@@ -835,5 +903,27 @@ public final class AuthService {
             return "***" + trimmed.substring(Math.max(0, trimmed.length() - 2));
         }
         return trimmed.substring(0, 4) + "-****-" + trimmed.substring(trimmed.length() - 4);
+    }
+
+    private boolean enforceBootstrapIntegrity() {
+        B.S snapshot = deviceIdentityService.inspectBootstrapIntegrity();
+        if (!snapshot.b()) {
+            storageService.appendLog("INTEGRITY_NATIVE_UNAVAILABLE|" + B.l());
+            return true;
+        }
+
+        if (snapshot.b() && snapshot.e()) {
+            storageService.appendLog("INTEGRITY_BLOCK|" + snapshot.c());
+            launchState.set(LaunchAuthState.EXITING);
+            statusMessage.set("Integrity check failed");
+            scheduleExit("Integrity check failed");
+            return false;
+        }
+
+        if (snapshot.b() && snapshot.f()) {
+            storageService.appendLog("INTEGRITY_SOFT|" + snapshot.c());
+        }
+
+        return true;
     }
 }

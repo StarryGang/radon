@@ -15,10 +15,11 @@ public final class NotificationOverlay {
     private static final long ENTER_DURATION = 180L;
     private static final long HOLD_DURATION = 2500L;
     private static final long EXIT_DURATION = 170L;
-    private static final double WIDTH = 204.0D;
-    private static final double HEIGHT = 36.0D;
+    private static final double WIDTH = 220.0D;
+    private static final double HEIGHT = 48.0D;
     private static final double GAP = 7.0D;
-    private static final double RADIUS = 8.0D;
+    private static final double RADIUS = 9.0D;
+    private static final double HEADER_HEIGHT = 14.0D;
     private static final List<NotificationEntry> QUEUE = new CopyOnWriteArrayList<>();
 
     public static void push(Item icon, String title, String subtitle) {
@@ -65,18 +66,24 @@ public final class NotificationOverlay {
             int titleColor = withAlpha(ClientTheme.getHeaderTextColor(), opacity);
             int bodyColor = withAlpha(ClientTheme.getHudPrimaryTextColor(), opacity);
             int metaColor = withAlpha(ClientTheme.getHudSecondaryTextColor(), opacity);
+            int progressColor = withAlpha(ClientTheme.getClickGuiHeaderRightColor(), opacity);
+            double progressWidth = (WIDTH - 18.0D) * entry.getLifetimeProgress(now);
 
             NanoVGOverlay.fillRoundedRect(drawX, drawY, WIDTH, HEIGHT, RADIUS, RADIUS, RADIUS, RADIUS, fillColor);
-            NanoVGOverlay.fillHorizontalRoundedGradient(drawX, drawY, WIDTH, 5.0D,
+            NanoVGOverlay.fillHorizontalRoundedGradient(drawX, drawY, WIDTH, HEADER_HEIGHT,
                     RADIUS, RADIUS, 0.0D, 0.0D,
                     accentColor, withAlpha(ClientTheme.getClickGuiHeaderRightColor(), opacity));
             NanoVGOverlay.drawRoundedOutline(drawX, drawY, WIDTH, HEIGHT,
                     RADIUS, RADIUS, RADIUS, RADIUS, borderColor);
-            NanoVGOverlay.fillRoundedRect(drawX + 9.0D, drawY + 11.0D, 5.0D, 14.0D,
-                    2.5D, 2.5D, 2.5D, 2.5D, accentColor);
-            NanoVGOverlay.drawText(entry.title(), drawX + 22.0D, drawY + 8.0D, 8.3D, true, 0.24D, titleColor);
-            NanoVGOverlay.drawText(entry.subtitle(), drawX + 22.0D, drawY + 19.0D, 7.9D, false, 0.0D, bodyColor);
-            NanoVGOverlay.drawText("RADON", drawX + WIDTH - 34.0D, drawY + 8.0D, 7.0D, true, 0.72D, metaColor);
+            NanoVGOverlay.fillRoundedRect(drawX + 10.0D, drawY + 20.0D, 6.0D, 16.0D,
+                    3.0D, 3.0D, 3.0D, 3.0D, accentColor);
+            NanoVGOverlay.drawText(entry.title(), drawX + 22.0D, drawY + 4.0D, 8.2D, true, 0.38D, titleColor);
+            NanoVGOverlay.drawText(entry.subtitle(), drawX + 22.0D, drawY + 21.0D, 8.0D, false, 0.0D, bodyColor);
+            NanoVGOverlay.drawText("RADON", drawX + WIDTH - 35.0D, drawY + 4.0D, 6.9D, true, 0.72D, metaColor);
+            NanoVGOverlay.fillRoundedRect(drawX + 9.0D, drawY + HEIGHT - 6.0D, WIDTH - 18.0D, 2.0D,
+                    1.0D, 1.0D, 1.0D, 1.0D, progressColor);
+            NanoVGOverlay.fillRoundedRect(drawX + 9.0D, drawY + HEIGHT - 6.0D, progressWidth, 2.0D,
+                    1.0D, 1.0D, 1.0D, 1.0D, accentColor);
         }
 
         NanoVGOverlay.endFrame();
@@ -134,6 +141,12 @@ public final class NotificationOverlay {
             }
 
             return 1.0D;
+        }
+
+        private double getLifetimeProgress(long now) {
+            long age = now - createdAt;
+            double progress = 1.0D - (age / (double) getTotalDuration());
+            return Math.max(0.0D, Math.min(1.0D, progress));
         }
 
         private double easeOutCubic(double progress) {

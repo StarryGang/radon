@@ -18,6 +18,11 @@ export const userManagementCommands = [
       { name: "MONTHLY", value: "MONTHLY" },
       { name: "LIFETIME", value: "LIFETIME" }
     )),
+  new SlashCommandBuilder()
+    .setName("trial")
+    .setDescription("Issue a 3-day Radon trial to a user")
+    .addUserOption((option) => option.setName("user").setDescription("Discord user").setRequired(true))
+    .addStringOption((option) => option.setName("note").setDescription("Optional reason or staff note").setRequired(false)),
   new SlashCommandBuilder().setName("removeuser").setDescription("Remove a licensed user").addUserOption((option) => option.setName("user").setDescription("Discord user").setRequired(true)),
   new SlashCommandBuilder().setName("ban").setDescription("Ban a user").addUserOption((option) => option.setName("user").setDescription("Discord user").setRequired(true)).addStringOption((option) => option.setName("reason").setDescription("Reason").setRequired(true)),
   new SlashCommandBuilder().setName("unban").setDescription("Unban a user").addUserOption((option) => option.setName("user").setDescription("Discord user").setRequired(true)),

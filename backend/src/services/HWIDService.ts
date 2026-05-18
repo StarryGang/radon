@@ -45,7 +45,14 @@ export class HWIDService {
   }
 
   async approveReset(discordId: string, reviewedBy: string): Promise<{ approved: boolean }> {
-    const user = await pool.query("SELECT id, hwid_reset_count, max_hwid_resets FROM users WHERE discord_id = $1 LIMIT 1", [discordId]);
+    const user = await pool.query(
+      `SELECT id, license_key, hwid_reset_count, max_hwid_resets
+       FROM users
+       WHERE discord_id = $1
+       ORDER BY last_login DESC NULLS LAST, created_at DESC
+       LIMIT 1`,
+      [discordId]
+    );
     if (!user.rowCount) {
       return { approved: false };
     }
@@ -54,24 +61,57 @@ export class HWIDService {
       return { approved: false };
     }
 
-    await pool.query(
-      `UPDATE users
-       SET hwid = NULL,
-           hwid_prefix = NULL,
-           hwid_bound_at = NULL,
-           hwid_reset_count = hwid_reset_count + 1
-       WHERE discord_id = $1`,
-      [discordId]
-    );
-    await pool.query(
-      `UPDATE hwid_reset_requests
-       SET status = 'APPROVED',
-           reviewed_at = NOW(),
-           reviewed_by = $2
-       WHERE discord_id = $1 AND status = 'PENDING'`,
-      [discordId, reviewedBy]
-    );
-    return { approved: true };
+    const userId = user.rows[0].id as string;
+    const licenseKeyHash = user.rows[0].license_key as string | null;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const relatedUsers = licenseKeyHash
+        ? await client.query(
+            `SELECT id
+             FROM users
+             WHERE id = $1 OR license_key = $2`,
+            [userId, licenseKeyHash]
+          )
+        : { rows: [{ id: userId }] };
+      const relatedUserIds = relatedUsers.rows.map((row) => row.id as string);
+
+      await client.query(
+        `UPDATE users
+         SET hwid = NULL,
+             hwid_prefix = NULL,
+             hwid_bound_at = NULL
+         WHERE id = ANY($1::uuid[])`,
+        [relatedUserIds]
+      );
+      await client.query(
+        `UPDATE users
+         SET hwid_reset_count = hwid_reset_count + 1
+         WHERE id = $1`,
+        [userId]
+      );
+      await client.query(
+        `UPDATE sessions
+         SET is_active = FALSE
+         WHERE user_id = ANY($1::uuid[])`,
+        [relatedUserIds]
+      );
+      await client.query(
+        `UPDATE hwid_reset_requests
+         SET status = 'APPROVED',
+             reviewed_at = NOW(),
+             reviewed_by = $2
+         WHERE discord_id = $1 AND status = 'PENDING'`,
+        [discordId, reviewedBy]
+      );
+      await client.query("COMMIT");
+      return { approved: true };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async denyReset(discordId: string, reviewedBy: string, reason: string): Promise<{ denied: boolean }> {

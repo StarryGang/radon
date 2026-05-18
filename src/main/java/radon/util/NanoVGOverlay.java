@@ -6,6 +6,11 @@ import net.minecraft.client.MinecraftClient;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.nanovg.NVGColor;
 import org.lwjgl.nanovg.NVGPaint;
+import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL15C;
+import org.lwjgl.opengl.GL20C;
+import org.lwjgl.opengl.GL30C;
 
 import java.nio.FloatBuffer;
 import java.nio.file.Files;
@@ -24,6 +29,17 @@ public final class NanoVGOverlay {
 
     private static long vg = -1L;
     private static ThemeModule.FontMode loadedFontMode;
+    private static int previousGlProgram;
+    private static int previousGlVertexArray;
+    private static int previousGlArrayBuffer;
+    private static int previousGlElementArrayBuffer;
+    private static int previousGlActiveTexture;
+    private static int previousGlTexture2D;
+    private static boolean previousGlBlend;
+    private static boolean previousGlCull;
+    private static boolean previousGlDepth;
+    private static boolean previousGlScissor;
+    private static boolean previousGlStencil;
 
     private NanoVGOverlay() {
     }
@@ -33,10 +49,13 @@ public final class NanoVGOverlay {
             return false;
         }
 
+        captureGlState();
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         RenderSystem.disableCull();
         RenderSystem.disableDepthTest();
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
         nvgBeginFrame(vg, client.getWindow().getScaledWidth(), client.getWindow().getScaledHeight(),
                 (float) client.getWindow().getScaleFactor());
         nvgReset(vg);
@@ -52,9 +71,10 @@ public final class NanoVGOverlay {
         }
 
         nvgEndFrame(vg);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        RenderSystem.enableDepthTest();
-        RenderSystem.enableCull();
+        restoreGlState();
     }
 
     public static void fillRect(double x, double y, double width, double height, int color) {
@@ -194,6 +214,60 @@ public final class NanoVGOverlay {
             vg = -1L;
         }
         loadedFontMode = null;
+    }
+
+    private static void captureGlState() {
+        previousGlProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
+        previousGlVertexArray = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        previousGlArrayBuffer = GL11C.glGetInteger(GL15C.GL_ARRAY_BUFFER_BINDING);
+        previousGlElementArrayBuffer = GL11C.glGetInteger(GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING);
+        previousGlActiveTexture = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
+        GL13C.glActiveTexture(previousGlActiveTexture);
+        previousGlTexture2D = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        previousGlBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+        previousGlCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+        previousGlDepth = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
+        previousGlScissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
+        previousGlStencil = GL11C.glIsEnabled(GL11C.GL_STENCIL_TEST);
+    }
+
+    private static void restoreGlState() {
+        if (previousGlBlend) {
+            RenderSystem.enableBlend();
+        } else {
+            RenderSystem.disableBlend();
+        }
+
+        if (previousGlCull) {
+            RenderSystem.enableCull();
+        } else {
+            RenderSystem.disableCull();
+        }
+
+        if (previousGlDepth) {
+            RenderSystem.enableDepthTest();
+        } else {
+            RenderSystem.disableDepthTest();
+        }
+
+        if (previousGlScissor) {
+            GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
+        } else {
+            GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        }
+
+        if (previousGlStencil) {
+            GL11C.glEnable(GL11C.GL_STENCIL_TEST);
+        } else {
+            GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        }
+
+        GL20C.glUseProgram(previousGlProgram);
+        GL30C.glBindVertexArray(previousGlVertexArray);
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, previousGlArrayBuffer);
+        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, previousGlElementArrayBuffer);
+        GL13C.glActiveTexture(previousGlActiveTexture);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, previousGlTexture2D);
     }
 
     private static String findFontPath(String[] candidates) {

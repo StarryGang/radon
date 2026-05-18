@@ -1,3 +1,9 @@
+import groovy.json.JsonSlurper
+import net.fabricmc.loom.task.RemapJarTask
+
+import java.util.zip.ZipFile
+import java.security.MessageDigest
+
 plugins {
     id 'fabric-loom' version '1.14-SNAPSHOT'
     id 'maven-publish'
@@ -21,14 +27,26 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
     implementation "com.google.code.gson:gson:2.11.0"
     implementation "org.lwjgl:lwjgl-nanovg:3.3.3"
+    include "org.lwjgl:lwjgl-nanovg:3.3.3"
     runtimeOnly "org.lwjgl:lwjgl-nanovg:3.3.3:natives-windows"
+    include "org.lwjgl:lwjgl-nanovg:3.3.3:natives-windows"
 }
 
+def zigPath = providers.gradleProperty("radon.zigPath").orElse("D:/radon-push-remote/build-tools/zig/zig.exe")
+def generatedNativeResourcesDir = layout.buildDirectory.dir("generated/native-resources")
+def nativeDllFile = generatedNativeResourcesDir.map { it.file("radon/rt/windows-x86_64/r.dll") }
+
 processResources {
+    dependsOn "compileNativeAuthHelper"
     inputs.property "version", project.version
     inputs.property "minecraft_version", project.minecraft_version
     inputs.property "loader_version", project.loader_version
     filteringCharset "UTF-8"
+    from(generatedNativeResourcesDir)
+
+    doFirst {
+        delete(layout.buildDirectory.dir("resources/main"))
+    }
 
     filesMatching("fabric.mod.json") {
         expand "version": project.version,
@@ -53,12 +71,6 @@ java {
     withSourcesJar()
 }
 
-jar {
-    from("LICENSE") {
-        rename { "${it}_${base.archivesName.get()}" }
-    }
-}
-
 publishing {
     publications {
         mavenJava(MavenPublication) {
@@ -67,5 +79,341 @@ publishing {
     }
 
     repositories {
+    }
+}
+
+def namedJarTask = tasks.named("jar", Jar)
+def remapJarTask = tasks.named("remapJar", RemapJarTask)
+def zkmZip = providers.gradleProperty("radon.zkmZip").orElse("E:/ZKM 23.0.2.zip")
+def obfuscationRoot = layout.buildDirectory.dir("obfuscation")
+def zkmToolJar = obfuscationRoot.map { it.file("tools/ZKM.jar") }
+def zkmLogsDir = obfuscationRoot.map { it.dir("logs") }
+def zkmScriptFile = obfuscationRoot.map { it.file("scripts/radon-zkm-script.txt") }
+def zkmOutputDir = obfuscationRoot.map { it.dir("zkm-output") }
+def zkmNamedJar = zkmOutputDir.flatMap { outputDir ->
+    namedJarTask.flatMap { jarTask ->
+        jarTask.archiveFileName.map { archiveName -> outputDir.file(archiveName) }
+    }
+}
+
+def quoteForZkm = { String value ->
+    "\"${value.replace("\\", "\\\\").replace("\"", "\"\"")}\""
+}
+
+tasks.register("compileNativeAuthHelper", Exec) {
+    group = "build"
+    description = "Compiles the Windows native auth helper DLL and stages it as a resource."
+
+    inputs.file(file("native/radon_auth_helper.zig"))
+    outputs.file(nativeDllFile)
+
+    doFirst {
+        File zigExecutable = file(zigPath.get())
+        if (!zigExecutable.exists()) {
+            throw new GradleException("Zig executable not found: ${zigExecutable.absolutePath}. Set -Pradon.zigPath=... or restore build-tools/zig.")
+        }
+
+        delete(generatedNativeResourcesDir)
+        File outputFile = nativeDllFile.get().asFile
+        outputFile.parentFile.mkdirs()
+        executable = zigExecutable.absolutePath
+
+        File javaHome = file(System.getProperty("java.home"))
+        File includeDir = new File(javaHome, "include")
+        File includeWinDir = new File(includeDir, "win32")
+
+        args "build-lib",
+            "native/radon_auth_helper.zig",
+            "-dynamic",
+            "-O", "ReleaseSmall",
+            "-target", "x86_64-windows-gnu",
+            "-mcpu", "baseline",
+            "-lc",
+            "-lbcrypt",
+            "-lcrypt32",
+            "-I", includeDir.absolutePath,
+            "-I", includeWinDir.absolutePath,
+            "-femit-bin=${outputFile.absolutePath}"
+    }
+
+    doLast {
+        File outputDir = nativeDllFile.get().asFile.parentFile
+        outputDir.listFiles()?.findAll { it.name.toLowerCase().endsWith(".lib") || it.name.toLowerCase().endsWith(".exp") }?.each { it.delete() }
+    }
+}
+
+tasks.register("prepareZkmTool") {
+    group = "build"
+    description = "Extracts the local Zelix KlassMaster tool used for the protected release jar."
+
+    inputs.file(provider { file(zkmZip.get()) })
+    outputs.file(zkmToolJar)
+
+    doLast {
+        File sourceZip = file(zkmZip.get())
+        if (!sourceZip.exists()) {
+            throw new GradleException("ZKM archive not found: ${sourceZip.absolutePath}. Set -Pradon.zkmZip=... if the path changed.")
+        }
+
+        File toolJar = zkmToolJar.get().asFile
+        toolJar.parentFile.mkdirs()
+
+        copy {
+            from(zipTree(sourceZip)) {
+                include "*.jar"
+            }
+            into(toolJar.parentFile)
+            rename { "ZKM.jar" }
+        }
+
+        if (!toolJar.exists()) {
+            throw new GradleException("Failed to extract ZKM.jar from ${sourceZip.absolutePath}.")
+        }
+    }
+}
+
+tasks.register("writeZkmScript") {
+    group = "build"
+    description = "Writes the ZKM script and keep-rules for the protected release jar."
+    dependsOn namedJarTask
+
+    inputs.file(namedJarTask.flatMap { it.archiveFile })
+    inputs.files(sourceSets.main.compileClasspath)
+    inputs.files(sourceSets.main.runtimeClasspath)
+    outputs.file(zkmScriptFile)
+
+    doLast {
+        File inputJar = namedJarTask.get().archiveFile.get().asFile
+        File outputDir = zkmOutputDir.get().asFile
+        File logsDir = zkmLogsDir.get().asFile
+        File scriptFile = zkmScriptFile.get().asFile
+        File changeLogFile = new File(logsDir, "radon-zkm-change-log.txt")
+        File jrtFs = new File(System.getProperty("java.home"), "lib/jrt-fs.jar")
+
+        outputDir.mkdirs()
+        logsDir.mkdirs()
+        scriptFile.parentFile.mkdirs()
+
+        List<String> classpathEntries = []
+        sourceSets.main.compileClasspath.files.findAll { it.exists() }.each { classpathEntries.add(quoteForZkm(it.absolutePath)) }
+        sourceSets.main.runtimeClasspath.files.findAll { it.exists() }.each { classpathEntries.add(quoteForZkm(it.absolutePath)) }
+        if (jrtFs.exists()) {
+            classpathEntries.add(quoteForZkm(jrtFs.absolutePath))
+        }
+
+        classpathEntries = classpathEntries.unique()
+
+        String script = """
+            classpath
+                ${classpathEntries.join("\n                ")}
+                ;
+
+            open
+                ${quoteForZkm(inputJar.absolutePath)}
+                ;
+
+            exclude
+                radon.^Main + and
+                radon.mixin..^* + and
+                radon.rt..^* + and
+                radon.util.^EncryptedString + and
+                *.* extends net.minecraft.client.gui.screen.Screen *(*)
+                ;
+
+            obfuscateFlowExclude
+                radon.util.InventoryUtil *(*) and
+                radon.auth..* *(*) and
+                radon.module.modules.misc.AutoEat *(*)
+                ;
+
+            obfuscate
+                changeLogFileOut=${quoteForZkm(changeLogFile.absolutePath)}
+                keepInnerClassInfo=true
+                keepGenericsInfo=true
+                obfuscateFlow=none
+                exceptionObfuscation=none
+                encryptStringLiterals=none
+                encryptIntegerConstants=normal
+                encryptLongConstants=normal
+                collapsePackagesWithDefault="radon"
+                lineNumbers=delete
+                localVariables=delete
+                methodParameters=delete
+                autoReflectionHandling=normal
+                randomize=true
+                uniqueClassNames=true
+                uniqueMethodNames=true
+                obfuscateReferences=none
+                methodParameterChanges=none
+                obfuscateParameters=none
+                ;
+
+            saveAll archiveCompression=asIs
+                ${quoteForZkm(outputDir.absolutePath)}
+                ;
+            """.stripIndent().trim() + System.lineSeparator()
+
+        scriptFile.text = script
+    }
+}
+
+tasks.register("zkmObfuscateNamedJar", JavaExec) {
+    group = "build"
+    description = "Runs ZKM against the named dev jar before Loom remaps it for release."
+    dependsOn tasks.named("prepareZkmTool")
+    dependsOn tasks.named("writeZkmScript")
+
+    inputs.file(zkmToolJar)
+    inputs.file(zkmScriptFile)
+    inputs.file(namedJarTask.flatMap { it.archiveFile })
+    outputs.file(zkmNamedJar)
+
+    classpath = files(zkmToolJar)
+    mainClass.set("com.zelix.ZKM")
+    jvmArgs("-Xmx2G")
+    systemProperty("ZKM_TREAT_EXCEPTION_OBFUSCATION_AS_FLOW_OBFUSCATION", "true")
+
+    doFirst {
+        File obfuscationDir = obfuscationRoot.get().asFile
+        File outputJar = zkmNamedJar.get().asFile
+        outputJar.parentFile.mkdirs()
+        args("-v", "-l", new File(zkmLogsDir.get().asFile, "ZKM_log.txt").absolutePath, "-dd", obfuscationDir.absolutePath, zkmScriptFile.get().asFile.absolutePath)
+    }
+
+    doLast {
+        File outputJar = zkmNamedJar.get().asFile
+        if (!outputJar.exists()) {
+            throw new GradleException("ZKM did not produce the protected named jar: ${outputJar.absolutePath}")
+        }
+    }
+}
+
+tasks.register("remapProtectedJar", RemapJarTask) {
+    group = "build"
+    description = "Remaps the protected named jar back into the standard Fabric runtime format."
+    dependsOn tasks.named("zkmObfuscateNamedJar")
+
+    FileCollection remapClasspath = files(remapJarTask.get().classpath.files)
+
+    inputFile.set(zkmNamedJar)
+    classpath.from(remapClasspath)
+    sourceNamespace.set(remapJarTask.get().sourceNamespace.get())
+    targetNamespace.set(remapJarTask.get().targetNamespace.get())
+    archiveClassifier.set("release")
+    destinationDirectory.set(layout.projectDirectory.dir("../radon-remap-output"))
+    addNestedDependencies.set(remapJarTask.get().addNestedDependencies.get())
+    nestedJars.from(remapJarTask.get().nestedJars.files)
+    optimizeFabricModJson.set(remapJarTask.get().optimizeFabricModJson.get())
+    useMixinAP.set(remapJarTask.get().useMixinAP.get())
+    tinyRemapperServiceOptions.set(remapJarTask.get().tinyRemapperServiceOptions.get())
+    mixinRefmapServiceOptions.set(remapJarTask.get().mixinRefmapServiceOptions.get())
+}
+
+tasks.register("verifyProtectedJar") {
+    group = "verification"
+    description = "Checks that the protected release jar kept Fabric metadata intact and stayed under 30 MB."
+    dependsOn tasks.named("remapProtectedJar")
+
+    FileCollection protectedJarFiles = files(tasks.named("remapProtectedJar", RemapJarTask).flatMap { it.archiveFile })
+    inputs.files(protectedJarFiles)
+
+    doLast {
+        File protectedJar = tasks.named("remapProtectedJar", RemapJarTask).get().archiveFile.get().asFile
+        long maxSize = 30L * 1024L * 1024L
+
+        if (!protectedJar.exists()) {
+            throw new GradleException("Protected release jar was not created: ${protectedJar.absolutePath}")
+        }
+
+        if (protectedJar.length() > maxSize) {
+            throw new GradleException("Protected release jar is ${protectedJar.length()} bytes which exceeds the 30 MB limit.")
+        }
+
+        ZipFile zip = new ZipFile(protectedJar)
+        try {
+            def fabricModEntry = zip.getEntry("fabric.mod.json")
+            def mixinsEntry = zip.getEntry("radon.mixins.json")
+            def mainClassEntry = zip.getEntry("radon/Main.class")
+            def mixinClassEntry = zip.getEntry("radon/mixin/GameRendererMixin.class")
+
+            if (fabricModEntry == null) {
+                throw new GradleException("Protected release jar is missing fabric.mod.json")
+            }
+
+            if (mixinsEntry == null) {
+                throw new GradleException("Protected release jar is missing radon.mixins.json")
+            }
+
+            if (mainClassEntry == null) {
+                throw new GradleException("Protected release jar is missing radon/Main.class")
+            }
+
+            if (mixinClassEntry == null) {
+                throw new GradleException("Protected release jar is missing radon/mixin/GameRendererMixin.class")
+            }
+
+            def fabricMod = zip.getInputStream(fabricModEntry).withCloseable { new JsonSlurper().parse(it) }
+            def mixins = zip.getInputStream(mixinsEntry).withCloseable { new JsonSlurper().parse(it) }
+
+            if (fabricMod.entrypoints?.main?.getAt(0) != "radon.Main") {
+                throw new GradleException("fabric.mod.json entrypoint was changed unexpectedly: ${fabricMod.entrypoints?.main}")
+            }
+
+            if (!(fabricMod.mixins instanceof Collection) || !fabricMod.mixins.contains("radon.mixins.json")) {
+                throw new GradleException("fabric.mod.json mixin entry was changed unexpectedly: ${fabricMod.mixins}")
+            }
+
+            if (mixins.package != "radon.mixin") {
+                throw new GradleException("radon.mixins.json package was changed unexpectedly: ${mixins.package}")
+            }
+        } finally {
+            zip.close()
+        }
+
+        println("Verified protected release jar: ${protectedJar.name} (${protectedJar.length()} bytes)")
+    }
+}
+
+tasks.register("protectedRelease") {
+    group = "build"
+    description = "Builds and verifies the ZKM-protected Fabric release jar."
+    dependsOn tasks.named("verifyProtectedJar")
+}
+
+tasks.register("finalJar") {
+    group = "build"
+    description = "Copies the verified protected jar to a final artifact path and writes a SHA-256 checksum."
+    dependsOn tasks.named("verifyProtectedJar")
+
+    def protectedJarProvider = tasks.named("remapProtectedJar", RemapJarTask).flatMap { it.archiveFile }
+    inputs.file(protectedJarProvider)
+    outputs.dir(layout.buildDirectory.dir("final"))
+
+    doLast {
+        File protectedJar = protectedJarProvider.get().asFile
+        File finalDir = layout.buildDirectory.dir("final").get().asFile
+        finalDir.mkdirs()
+
+        String finalName = "${base.archivesName.get()}-${project.version}-final.jar"
+        File finalJar = new File(finalDir, finalName)
+        File finalSha = new File(finalDir, finalName + ".sha256")
+
+        copy {
+            from(protectedJar)
+            into(finalDir)
+            rename { finalName }
+        }
+
+        MessageDigest digest = MessageDigest.getInstance("SHA-256")
+        byte[] hash = digest.digest(finalJar.bytes)
+        String checksum = hash.collect { String.format("%02x", it) }.join()
+        finalSha.text = checksum + "  " + finalJar.name + System.lineSeparator()
+
+        if (finalJar.length() > (30L * 1024L * 1024L)) {
+            throw new GradleException("Final jar exceeds 30 MB: ${finalJar.length()} bytes")
+        }
+
+        println("Final jar ready: ${finalJar.absolutePath} (${finalJar.length()} bytes)")
+        println("SHA-256: ${checksum}")
     }
 }

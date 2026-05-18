@@ -7,6 +7,7 @@ import radon.module.Category;
 import radon.module.Module;
 import radon.module.setting.BooleanSetting;
 import radon.module.setting.NumberSetting;
+import radon.util.ClientTheme;
 import radon.util.EncryptedString;
 import radon.util.RenderUtils;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -28,16 +29,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class HoleESP extends Module {
-    private static final Color SAFE_COLOR = new Color(0, 255, 0);
-    private static final Color UNSAFE_COLOR = new Color(255, 255, 0);
-    private static final Color DEEP_COLOR = new Color(255, 100, 0);
     private final NumberSetting alpha = new NumberSetting(EncryptedString.of("Fill Alpha"), 0, 255, 60, 1);
-    private final NumberSetting outlineAlpha = new NumberSetting(EncryptedString.of("Outline Alpha"), 0, 255, 180, 1);
     private final NumberSetting range = new NumberSetting(EncryptedString.of("Range"), 16, 128, 64, 16);
     private final NumberSetting minDepth = new NumberSetting(EncryptedString.of("Min Depth"), 10, 50, 16, 1);
-    private final BooleanSetting showOutline = new BooleanSetting(EncryptedString.of("Show Outline"), true);
-    private final BooleanSetting gradientFill = new BooleanSetting(EncryptedString.of("Gradient Fill"), true);
-    private final NumberSetting lineWidth = new NumberSetting(EncryptedString.of("Line Width"), 0.5, 5.0, 2.0, 0.5);
+    private final BooleanSetting showOutline = new BooleanSetting(EncryptedString.of("Outline"), true);
     private final Map<Long, TChunk> chunks = new ConcurrentHashMap<>();
     private final Queue<Chunk> chunkQueue = new LinkedList<>();
     private final Set<HoleData> holes = Collections.newSetFromMap(new ConcurrentHashMap<HoleData, Boolean>());
@@ -48,7 +43,7 @@ public class HoleESP extends Module {
         super(EncryptedString.of("Hole ESP"), EncryptedString.of("Detects deep vertical holes with improved rendering"),
                 -1,
                 Category.RENDER);
-        this.addSettings(alpha, outlineAlpha, range, minDepth, showOutline, gradientFill, lineWidth);
+        this.addSettings(alpha, range, minDepth, showOutline);
     }
 
     @Override
@@ -78,10 +73,9 @@ public class HoleESP extends Module {
 
         Vec3d camPos = RenderUtils.getCameraPos();
         int fillAlpha = (int) alpha.getValue();
-        int outAlpha = (int) outlineAlpha.getValue();
-        float lw = lineWidth.getFloatValue();
+        int outAlpha = Math.min(220, fillAlpha + 120);
+        float lw = 2.0F;
         boolean showOutlines = showOutline.getValue();
-        boolean gradient = gradientFill.getValue();
 
         MatrixStack matrices = event.matrixStack;
         matrices.push();
@@ -108,11 +102,7 @@ public class HoleESP extends Module {
 
             Box relativeBox = new Box(dx, dy, dz, dx2, dy2, dz2);
 
-            if (gradient) {
-                renderGradientBox(matrices, relativeBox, fillColor, baseColor);
-            } else {
-                renderFilledBox(matrices, relativeBox, fillColor);
-            }
+            renderGradientBox(matrices, relativeBox, fillColor, baseColor);
 
             if (showOutlines) {
                 renderBoxOutline(matrices, relativeBox, outlineColor, lw);
@@ -123,13 +113,22 @@ public class HoleESP extends Module {
     }
 
     private Color getHoleColor(HoleData hole) {
-        if (hole.depth >= 10) {
-            return DEEP_COLOR;
-        } else if (hole.is1x1) {
-            return SAFE_COLOR;
-        } else {
-            return UNSAFE_COLOR;
+        Color accent = ClientTheme.getAccentColor();
+        if (hole.depth >= Math.max(minDepth.getIntValue() + 6, 20)) {
+            return mix(accent, new Color(235, 248, 255), 0.45D);
         }
+        if (hole.is1x1) {
+            return mix(accent, new Color(32, 220, 255), 0.18D);
+        }
+        return mix(accent, new Color(15, 23, 42), 0.22D);
+    }
+
+    private Color mix(Color base, Color target, double progress) {
+        double clamped = Math.max(0.0D, Math.min(1.0D, progress));
+        int red = (int) Math.round(base.getRed() + ((target.getRed() - base.getRed()) * clamped));
+        int green = (int) Math.round(base.getGreen() + ((target.getGreen() - base.getGreen()) * clamped));
+        int blue = (int) Math.round(base.getBlue() + ((target.getBlue() - base.getBlue()) * clamped));
+        return new Color(red, green, blue);
     }
 
     private void renderFilledBox(MatrixStack matrices, Box box, Color color) {

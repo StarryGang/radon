@@ -11,9 +11,11 @@ import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.Locale;
+
 public final class AuthPanelScreen extends Screen {
     private static final int PANEL_WIDTH = 352;
-    private static final int PANEL_HEIGHT = 246;
+    private static final int PANEL_HEIGHT = 258;
     private static final int INPUT_HEIGHT = 34;
     private static final int BACKDROP = 0xF00A0D14;
     private static final int PANEL_FILL = 0xF0141821;
@@ -35,7 +37,10 @@ public final class AuthPanelScreen extends Screen {
     private ButtonWidget activateButton;
     private ButtonWidget retryButton;
     private boolean closing;
+    private boolean syncingFieldText;
     private long closeStartedAt;
+    private int layoutWidth = -1;
+    private int layoutHeight = -1;
 
     public AuthPanelScreen(AuthService authService, Screen returnScreen) {
         super(Text.literal("Radon Authentication"));
@@ -45,6 +50,8 @@ public final class AuthPanelScreen extends Screen {
 
     @Override
     protected void init() {
+        this.layoutWidth = this.width;
+        this.layoutHeight = this.height;
         int panelX = getPanelX();
         int panelY = getPanelY();
         int inputX = panelX + 22;
@@ -56,23 +63,23 @@ public final class AuthPanelScreen extends Screen {
         this.licenseField.setDrawsBackground(false);
         this.licenseField.setFocusUnlocked(true);
         this.licenseField.setFocused(true);
-        this.licenseField.setSuggestion("XXXX-XXXX-XXXX");
         this.licenseField.setTextPredicate(value -> value == null || value.matches("[A-Za-z0-9\\-]*"));
-        this.licenseField.setText(this.licenseKey);
-        this.licenseField.setChangedListener(value -> this.licenseKey = value == null ? "" : value.toUpperCase());
+        syncLicenseField(this.licenseKey);
+        this.licenseField.setChangedListener(this::onLicenseFieldChanged);
         this.addDrawableChild(this.licenseField);
         this.setInitialFocus(this.licenseField);
 
-        this.activateButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Activate"), button -> submitActivation())
+        this.activateButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Activate Key"), button -> submitActivation())
             .dimensions(inputX, panelY + 150, inputWidth, 22)
             .build());
         this.retryButton = this.addDrawableChild(ButtonWidget.builder(Text.literal("Retry"), button -> authService.initializeAsync(true))
-            .dimensions(inputX, panelY + 178, inputWidth, 20)
+            .dimensions(inputX, panelY + 182, inputWidth, 20)
             .build());
     }
 
     @Override
     public void tick() {
+        ensureLayout();
         authService.processScheduledExit();
 
         if (authService.isAuthenticated() && !closing) {
@@ -106,7 +113,6 @@ public final class AuthPanelScreen extends Screen {
     @Override
     public boolean charTyped(char chr, int modifiers) {
         if (this.licenseField != null && this.licenseField.charTyped(chr, modifiers)) {
-            this.licenseKey = this.licenseField.getText().toUpperCase();
             return true;
         }
         return super.charTyped(chr, modifiers);
@@ -138,7 +144,6 @@ public final class AuthPanelScreen extends Screen {
         }
 
         if (this.licenseField != null && this.licenseField.keyPressed(keyCode, scanCode, modifiers)) {
-            this.licenseKey = this.licenseField.getText().toUpperCase();
             return true;
         }
 
@@ -154,6 +159,9 @@ public final class AuthPanelScreen extends Screen {
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+        if (ensureLayout()) {
+            return;
+        }
         context.fill(0, 0, this.width, this.height, BACKDROP);
 
         int panelX = getPanelX();
@@ -188,6 +196,9 @@ public final class AuthPanelScreen extends Screen {
         drawCenteredText(context, "Radon License", this.width / 2, panelY + 11, TITLE_TEXT);
         drawCenteredText(context, "Authenticate before entering the menu", this.width / 2, panelY + 44, BODY_TEXT);
         context.drawText(this.textRenderer, "License Key", inputX, inputY - 13, BODY_TEXT, false);
+        if (this.licenseField != null && this.licenseField.getText().isEmpty()) {
+            context.drawText(this.textRenderer, "ENTER LICENSE KEY", inputX + 12, inputY + 13, MUTED_TEXT, false);
+        }
 
         String rememberedUser = authService.getRememberedUsername();
         String rememberedPlan = authService.getRememberedPlanLabel();
@@ -197,16 +208,16 @@ public final class AuthPanelScreen extends Screen {
                 inputX + 66, panelY + 67, MUTED_TEXT, false);
         }
 
-        context.drawText(this.textRenderer, "Status", inputX, panelY + 208, BODY_TEXT, false);
-        context.drawText(this.textRenderer, trimToWidth(authService.getStatusMessage(), inputWidth - 48), inputX + 48, panelY + 208,
+        context.drawText(this.textRenderer, "Status", inputX, panelY + 214, BODY_TEXT, false);
+        context.drawText(this.textRenderer, trimToWidth(authService.getStatusMessage(), inputWidth - 48), inputX + 48, panelY + 214,
             authService.getStatusColor(), false);
 
         UserData userData = authService.getAuthenticatedUser();
         if (userData != null) {
-            context.drawText(this.textRenderer, "User", inputX, panelY + 222, BODY_TEXT, false);
-            context.drawText(this.textRenderer, trimToWidth(userData.username(), 116), inputX + 34, panelY + 222, TITLE_TEXT, false);
-            context.drawText(this.textRenderer, "Plan", inputX + 170, panelY + 222, BODY_TEXT, false);
-            context.drawText(this.textRenderer, trimToWidth(authService.getPlanLabel(), 100), inputX + 204, panelY + 222,
+            context.drawText(this.textRenderer, "User", inputX, panelY + 230, BODY_TEXT, false);
+            context.drawText(this.textRenderer, trimToWidth(userData.username(), 116), inputX + 34, panelY + 230, TITLE_TEXT, false);
+            context.drawText(this.textRenderer, "Plan", inputX + 170, panelY + 230, BODY_TEXT, false);
+            context.drawText(this.textRenderer, trimToWidth(authService.getPlanLabel(), 100), inputX + 204, panelY + 230,
                 userData.keyType() == KeyType.LIFETIME ? 0xFF8EE7FF : 0xFFAAC8FF, false);
         }
 
@@ -246,7 +257,7 @@ public final class AuthPanelScreen extends Screen {
         }
 
         if (this.licenseField != null) {
-            this.licenseKey = this.licenseField.getText().toUpperCase();
+            this.licenseKey = normalizeLicenseKeyInput(this.licenseField.getText());
         }
 
         String normalizedKey = this.licenseKey == null ? "" : this.licenseKey.replaceAll("\\s+", "");
@@ -256,9 +267,41 @@ public final class AuthPanelScreen extends Screen {
 
         this.licenseKey = normalizedKey;
         if (this.licenseField != null) {
-            this.licenseField.setText(normalizedKey);
+            syncLicenseField(normalizedKey);
         }
         authService.activateAsync(normalizedKey);
+    }
+
+    private void onLicenseFieldChanged(String value) {
+        if (syncingFieldText) {
+            this.licenseKey = value == null ? "" : value;
+            return;
+        }
+
+        String normalized = normalizeLicenseKeyInput(value);
+        this.licenseKey = normalized;
+        if (this.licenseField != null && !normalized.equals(this.licenseField.getText())) {
+            syncLicenseField(normalized);
+        }
+    }
+
+    private void syncLicenseField(String value) {
+        if (this.licenseField == null) {
+            this.licenseKey = value == null ? "" : value;
+            return;
+        }
+
+        syncingFieldText = true;
+        this.licenseField.setText(value == null ? "" : value);
+        this.licenseField.setCursorToEnd(false);
+        syncingFieldText = false;
+    }
+
+    private String normalizeLicenseKeyInput(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        return value.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9-]", "");
     }
 
     private String trimToWidth(String text, int width) {
@@ -277,5 +320,19 @@ public final class AuthPanelScreen extends Screen {
     private boolean isBusy() {
         return authService.getLaunchState() == LaunchAuthState.CHECKING
             || authService.getLaunchState() == LaunchAuthState.BOOTSTRAPPING;
+    }
+
+    private boolean ensureLayout() {
+        if (this.client == null) {
+            return false;
+        }
+
+        if (this.licenseField != null && this.activateButton != null && this.retryButton != null
+            && this.layoutWidth == this.width && this.layoutHeight == this.height) {
+            return false;
+        }
+
+        this.clearAndInit();
+        return true;
     }
 }

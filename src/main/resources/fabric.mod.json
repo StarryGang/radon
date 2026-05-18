@@ -8,7 +8,6 @@
         "Radon Team"
     ],
     "contact": {},
-    "license": "All Rights Reserved",
     "environment": "client",
     "entrypoints": {
         "main": [

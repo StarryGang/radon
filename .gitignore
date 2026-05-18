@@ -9,12 +9,14 @@ backend/.tools
 backend/dist
 backend/logs
 backend/node_modules
+backend/package-lock.json
 backend/downloads
 discord-bot/.env
 discord-bot/.tools
 discord-bot/dist
 discord-bot/logs
 discord-bot/node_modules
+discord-bot/package-lock.json
 discord-bot/data/runtime-config.json
 /client/**/interface.zip
 client/launcher.log

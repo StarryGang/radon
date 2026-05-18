@@ -2,6 +2,7 @@ package radon.module;
 
 import radon.Radon;
 import radon.module.setting.Setting;
+import radon.util.EncryptedString;
 import net.minecraft.client.MinecraftClient;
 import org.lwjgl.glfw.GLFW;
 
@@ -28,12 +29,35 @@ public class Module implements Serializable {
     public Module(CharSequence name, CharSequence description, int keyCode, Category category, boolean enabled,
                   boolean locked) {
         this.mc = MinecraftClient.getInstance();
-        this.name = name.toString();
-        this.description = description.toString();
+        this.name = materialize(name);
+        this.description = materialize(description);
         this.keyCode = keyCode;
         this.category = category;
         this.enabled = enabled;
         this.locked = locked;
+    }
+
+    private String materialize(CharSequence value) {
+        if (value == null) {
+            return "";
+        }
+
+        if (value instanceof EncryptedString encryptedString) {
+            try {
+                return encryptedString.a();
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+
+        try {
+            return String.valueOf((Object) value);
+        } catch (Throwable ignored) {
+            if (value instanceof String string) {
+                return string;
+            }
+            return "";
+        }
     }
 
     public void toggle() {

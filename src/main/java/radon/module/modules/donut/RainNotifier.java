@@ -8,11 +8,9 @@ import radon.module.setting.BooleanSetting;
 import radon.util.CustomToast;
 import radon.util.EncryptedString;
 import net.minecraft.item.Items;
-import net.minecraft.text.Text;
 
 public final class RainNotifier extends Module {
-    private final BooleanSetting toastFeedback = new BooleanSetting(EncryptedString.of("Toast"), true);
-    private final BooleanSetting chatFeedback = new BooleanSetting(EncryptedString.of("Chat"), false);
+    private final BooleanSetting popupAlerts = new BooleanSetting(EncryptedString.of("Popup Alert"), true);
     private final BooleanSetting notifyClear = new BooleanSetting(EncryptedString.of("Notify Clear"), true);
 
     private boolean wasRaining;
@@ -20,8 +18,11 @@ public final class RainNotifier extends Module {
     private boolean primed;
 
     public RainNotifier() {
-        super(EncryptedString.of("Rain Notifier"), EncryptedString.of("Alerts when rain or thunder starts and stops."), -1, Category.DONUT);
-        this.addSettings(toastFeedback, chatFeedback, notifyClear);
+        super(EncryptedString.of("Rain Notifier"),
+                EncryptedString.of("Shows Radon weather alerts when rain or thunder starts and ends."),
+                -1,
+                Category.DONUT);
+        this.addSettings(popupAlerts, notifyClear);
     }
 
     @Override
@@ -52,27 +53,24 @@ public final class RainNotifier extends Module {
         boolean thundering = mc.world.isThundering();
 
         if (raining && !wasRaining) {
-            notifyWeather("Rain started");
+            notifyWeather("Storm moving in", "Rain started over the island.");
         } else if (!raining && wasRaining && notifyClear.getValue()) {
-            notifyWeather("Rain cleared");
+            notifyWeather("Skies cleared", "Rain has stopped.");
         }
 
         if (thundering && !wasThundering) {
-            notifyWeather("Thunder started");
+            notifyWeather("Thunder overhead", "Lightning weather just started.");
         } else if (!thundering && wasThundering && notifyClear.getValue()) {
-            notifyWeather("Thunder cleared");
+            notifyWeather("Thunder faded", "Storm thunder has cleared.");
         }
 
         wasRaining = raining;
         wasThundering = thundering;
     }
 
-    private void notifyWeather(String message) {
-        if (toastFeedback.getValue()) {
-            CustomToast.show(Items.WATER_BUCKET, "Rain Notifier", message);
-        }
-        if (chatFeedback.getValue() && mc.player != null) {
-            mc.player.sendMessage(Text.literal("[Rain Notifier] " + message), false);
+    private void notifyWeather(String title, String message) {
+        if (popupAlerts.getValue()) {
+            CustomToast.show(Items.WATER_BUCKET, title, message);
         }
     }
 }

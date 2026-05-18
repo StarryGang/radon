@@ -51,7 +51,6 @@ import radon.module.modules.misc.AutoTool;
 import radon.module.modules.misc.ChestStealer;
 import radon.module.modules.misc.ElytraGlide;
 import radon.module.modules.misc.FastPlace;
-import radon.module.modules.misc.FreecamMining;
 import radon.module.modules.misc.NameProtect;
 import radon.module.modules.misc.PlayerDetector;
 import radon.module.modules.misc.Sprint;
@@ -143,7 +142,6 @@ public final class ModuleManager {
                 new AutoRespawn(),
                 new AntiAfk(),
                 new ChestStealer(),
-                new FreecamMining(),
                 new ElytraGlide(),
                 new AutoFirework());
 

@@ -36,7 +36,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class StashFinder extends Module {
-    private final NumberSetting storageThreshold = new NumberSetting(EncryptedString.of("Threshold"), 2.0D, 40.0D, 5.0D, 1.0D);
+    private static final int MIN_STASH_STORAGE = 50;
+
+    private final NumberSetting storageThreshold = new NumberSetting(EncryptedString.of("Threshold"), 50.0D, 200.0D, 50.0D, 1.0D);
     private final BooleanSetting tracers = new BooleanSetting(EncryptedString.of("Tracers"), true);
     private final NumberSetting alpha = new NumberSetting(EncryptedString.of("Alpha"), 0.0D, 255.0D, 54.0D, 1.0D);
 
@@ -158,9 +160,9 @@ public final class StashFinder extends Module {
             }
         }
 
-        int total = storageCount + spawnerCount;
+        int minimumStorage = Math.max(MIN_STASH_STORAGE, storageThreshold.getIntValue());
         ChunkPos chunkPos = chunk.getPos();
-        if (storageCount < storageThreshold.getIntValue() && spawnerCount == 0) {
+        if (storageCount < minimumStorage) {
             findings.remove(chunkPos);
             return;
         }
@@ -170,7 +172,7 @@ public final class StashFinder extends Module {
             CustomToast.show(Items.CHEST, "Stash Finder", subtitle);
         }
 
-        findings.put(chunkPos, new StashFinding(chunkPos, storageCount, spawnerCount, total));
+        findings.put(chunkPos, new StashFinding(chunkPos, storageCount, spawnerCount, storageCount + spawnerCount));
     }
 
     private record StashFinding(ChunkPos chunkPos, int storageCount, int spawnerCount, int total) {

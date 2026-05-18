@@ -1,8 +1,7 @@
 package radon.auth.network;
 
-import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import com.google.gson.reflect.TypeToken;
+import radon.auth.codec.AuthJsonCodec;
 import radon.auth.model.ApiEnvelope;
 import radon.auth.model.AuthChallengeData;
 import radon.auth.model.AuthResult;
@@ -10,18 +9,16 @@ import radon.auth.model.StatusData;
 import radon.auth.model.ValidationResult;
 
 import java.io.IOException;
-import java.lang.reflect.Type;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
-import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 public final class AuthApiClient {
-    private static final Gson GSON = new Gson();
     private static final String NETWORK_ERROR_MESSAGE = "Unable to reach auth service";
+    private final AuthJsonCodec codec = new AuthJsonCodec();
     private final HttpClient httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(8))
         .build();
@@ -33,65 +30,78 @@ public final class AuthApiClient {
 
     public CompletableFuture<ApiEnvelope<ValidationResult>> validate(String token, String hwid, String deviceId,
                                                                      String proof, long timestamp) {
-        return post("/auth/validate", Map.of(
-            "token", token == null ? "" : token,
-            "hwid", hwid,
-            "deviceId", deviceId,
-            "proof", proof,
-            "timestamp", timestamp
-        ), new TypeToken<ApiEnvelope<ValidationResult>>() {}.getType());
+        JsonObject payload = new JsonObject();
+        payload.addProperty("token", token == null ? "" : token);
+        payload.addProperty("hwid", hwid);
+        payload.addProperty("deviceId", deviceId);
+        payload.addProperty("proof", proof);
+        payload.addProperty("timestamp", timestamp);
+        return postValidation("/auth/validate", payload);
     }
 
     public CompletableFuture<ApiEnvelope<ValidationResult>> validate(String token, String hwid, String deviceId,
                                                                      String challengeId, String challenge,
                                                                      String proof, long timestamp) {
-        return post("/auth/validate", Map.of(
-            "token", token == null ? "" : token,
-            "hwid", hwid,
-            "deviceId", deviceId,
-            "challengeId", challengeId,
-            "challenge", challenge,
-            "proof", proof,
-            "timestamp", timestamp
-        ), new TypeToken<ApiEnvelope<ValidationResult>>() {}.getType());
+        JsonObject payload = new JsonObject();
+        payload.addProperty("token", token == null ? "" : token);
+        payload.addProperty("hwid", hwid);
+        payload.addProperty("deviceId", deviceId);
+        payload.addProperty("challengeId", challengeId);
+        payload.addProperty("challenge", challenge);
+        payload.addProperty("proof", proof);
+        payload.addProperty("timestamp", timestamp);
+        return postValidation("/auth/validate", payload);
     }
 
     public CompletableFuture<ApiEnvelope<AuthResult>> activate(String key, String hwid, String deviceId,
                                                                String devicePublicKey, String proof, long timestamp) {
-        return post("/auth/activate", Map.of(
-            "key", key,
-            "hwid", hwid,
-            "deviceId", deviceId,
-            "devicePublicKey", devicePublicKey,
-            "proof", proof,
-            "timestamp", timestamp
-        ), new TypeToken<ApiEnvelope<AuthResult>>() {}.getType());
+        JsonObject payload = new JsonObject();
+        payload.addProperty("key", key);
+        payload.addProperty("hwid", hwid);
+        payload.addProperty("deviceId", deviceId);
+        payload.addProperty("devicePublicKey", devicePublicKey);
+        payload.addProperty("proof", proof);
+        payload.addProperty("timestamp", timestamp);
+        return postAuthResult("/auth/activate", payload);
     }
 
     public CompletableFuture<ApiEnvelope<AuthResult>> activate(String key, String hwid, String deviceId,
                                                                String devicePublicKey, String challengeId,
                                                                String challenge, String proof, long timestamp) {
-        return post("/auth/activate", Map.of(
-            "key", key,
-            "hwid", hwid,
-            "deviceId", deviceId,
-            "devicePublicKey", devicePublicKey,
-            "challengeId", challengeId,
-            "challenge", challenge,
-            "proof", proof,
-            "timestamp", timestamp
-        ), new TypeToken<ApiEnvelope<AuthResult>>() {}.getType());
+        JsonObject payload = new JsonObject();
+        payload.addProperty("key", key);
+        payload.addProperty("hwid", hwid);
+        payload.addProperty("deviceId", deviceId);
+        payload.addProperty("devicePublicKey", devicePublicKey);
+        payload.addProperty("challengeId", challengeId);
+        payload.addProperty("challenge", challenge);
+        payload.addProperty("proof", proof);
+        payload.addProperty("timestamp", timestamp);
+        return postAuthResult("/auth/activate", payload);
     }
 
     public CompletableFuture<ApiEnvelope<AuthChallengeData>> requestChallenge(String action, String deviceId) {
-        return post("/auth/challenge", Map.of(
-            "action", action,
-            "deviceId", deviceId
-        ), new TypeToken<ApiEnvelope<AuthChallengeData>>() {}.getType());
+        JsonObject payload = new JsonObject();
+        payload.addProperty("action", action);
+        payload.addProperty("deviceId", deviceId);
+        return postChallenge("/auth/challenge", payload);
     }
 
-    public CompletableFuture<ApiEnvelope<JsonObject>> alert(Map<String, Object> payload) {
-        return post("/auth/alert", payload, new TypeToken<ApiEnvelope<JsonObject>>() {}.getType());
+    public CompletableFuture<ApiEnvelope<JsonObject>> alert(java.util.Map<String, Object> payload) {
+        JsonObject root = new JsonObject();
+        for (java.util.Map.Entry<String, Object> entry : payload.entrySet()) {
+            Object value = entry.getValue();
+            if (value == null) {
+                root.add(entry.getKey(), null);
+            } else if (value instanceof Number number) {
+                root.addProperty(entry.getKey(), number);
+            } else if (value instanceof Boolean flag) {
+                root.addProperty(entry.getKey(), flag);
+            } else {
+                root.addProperty(entry.getKey(), String.valueOf(value));
+            }
+        }
+        return postJson("/auth/alert", root);
     }
 
     public CompletableFuture<ApiEnvelope<StatusData>> status() {
@@ -104,52 +114,58 @@ public final class AuthApiClient {
 
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            return CompletableFuture.completedFuture(parse(response.body(), new TypeToken<ApiEnvelope<StatusData>>() {}.getType()));
+            return CompletableFuture.completedFuture(codec.parseStatusEnvelope(response.body()));
         } catch (Exception exception) {
             return CompletableFuture.completedFuture(new ApiEnvelope<>(false, null, NETWORK_ERROR_MESSAGE, "NETWORK_ERROR", System.currentTimeMillis()));
         }
     }
 
-    private <T> CompletableFuture<T> post(String path, Object payload, Type type) {
+    private CompletableFuture<ApiEnvelope<ValidationResult>> postValidation(String path, JsonObject payload) {
+        try {
+            return CompletableFuture.completedFuture(codec.parseValidationEnvelope(post(path, payload)));
+        } catch (Exception exception) {
+            return CompletableFuture.completedFuture(new ApiEnvelope<>(false, ValidationResult.invalid(NETWORK_ERROR_MESSAGE), NETWORK_ERROR_MESSAGE, "NETWORK_ERROR", System.currentTimeMillis()));
+        }
+    }
+
+    private CompletableFuture<ApiEnvelope<AuthResult>> postAuthResult(String path, JsonObject payload) {
+        try {
+            return CompletableFuture.completedFuture(codec.parseAuthResultEnvelope(post(path, payload)));
+        } catch (Exception exception) {
+            return CompletableFuture.completedFuture(new ApiEnvelope<>(false, AuthResult.error(radon.auth.model.AuthState.SERVER_ERROR, NETWORK_ERROR_MESSAGE), NETWORK_ERROR_MESSAGE, "NETWORK_ERROR", System.currentTimeMillis()));
+        }
+    }
+
+    private CompletableFuture<ApiEnvelope<AuthChallengeData>> postChallenge(String path, JsonObject payload) {
+        try {
+            return CompletableFuture.completedFuture(codec.parseChallengeEnvelope(post(path, payload)));
+        } catch (Exception exception) {
+            return CompletableFuture.completedFuture(new ApiEnvelope<>(false, null, NETWORK_ERROR_MESSAGE, "NETWORK_ERROR", System.currentTimeMillis()));
+        }
+    }
+
+    private CompletableFuture<ApiEnvelope<JsonObject>> postJson(String path, JsonObject payload) {
+        try {
+            return CompletableFuture.completedFuture(codec.parseJsonEnvelope(post(path, payload)));
+        } catch (Exception exception) {
+            return CompletableFuture.completedFuture(new ApiEnvelope<>(false, null, NETWORK_ERROR_MESSAGE, "NETWORK_ERROR", System.currentTimeMillis()));
+        }
+    }
+
+    private String post(String path, JsonObject payload) throws IOException, InterruptedException {
         HttpRequest request = HttpRequest.newBuilder()
             .uri(URI.create(apiBaseUrl + path))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .timeout(Duration.ofSeconds(12))
-            .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload)))
+            .POST(HttpRequest.BodyPublishers.ofString(codec.toJson(payload)))
             .build();
 
-        try {
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            return CompletableFuture.completedFuture(parse(response.body(), type));
-        } catch (Exception exception) {
-            return CompletableFuture.completedFuture(networkFallback(type, exception));
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.body() == null || response.body().isBlank()) {
+            throw new IOException("Empty API response");
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private <T> T networkFallback(Type type, Throwable throwable) {
-        String message = NETWORK_ERROR_MESSAGE;
-
-        if (type.getTypeName().contains("AuthResult")) {
-            return (T) new ApiEnvelope<>(false, AuthResult.error(radon.auth.model.AuthState.SERVER_ERROR, message), message, "NETWORK_ERROR", System.currentTimeMillis());
-        }
-        if (type.getTypeName().contains("ValidationResult")) {
-            return (T) new ApiEnvelope<>(false, ValidationResult.invalid(message), message, "NETWORK_ERROR", System.currentTimeMillis());
-        }
-        return (T) new ApiEnvelope<>(false, null, message, "NETWORK_ERROR", System.currentTimeMillis());
-    }
-
-    private <T> T parse(String body, Type type) {
-        try {
-            T parsed = GSON.fromJson(body, type);
-            if (parsed == null) {
-                throw new IOException("Empty API response");
-            }
-            return parsed;
-        } catch (Exception exception) {
-            throw new IllegalStateException("Failed to parse API response: " + body, exception);
-        }
+        return response.body();
     }
 }
 

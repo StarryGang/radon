@@ -78,6 +78,8 @@ public final class ThemeModule extends Module {
                 accentGreen.getValue(163.0);
                 accentBlue.getValue(184.0);
             }
+            case CUSTOM -> {
+            }
         }
     }
 
@@ -86,7 +88,8 @@ public final class ThemeModule extends Module {
         CYAN("Cyan"),
         EMERALD("Emerald"),
         CRIMSON("Crimson"),
-        SLATE("Slate");
+        SLATE("Slate"),
+        CUSTOM("Custom");
 
         private final String label;
 
@@ -104,7 +107,11 @@ public final class ThemeModule extends Module {
         SEGOE("Segoe"),
         VERDANA("Verdana"),
         TAHOMA("Tahoma"),
-        ARIAL("Arial");
+        ARIAL("Arial"),
+        CALIBRI("Calibri"),
+        TREBUCHET("Trebuchet"),
+        CONSOLAS("Consolas"),
+        GEORGIA("Georgia");
 
         private final String label;
 

@@ -63,6 +63,17 @@ export class UserService {
     return result.rowCount ? mapRecord(result.rows[0]) : null;
   }
 
+  async listByLicenseKeyHash(licenseKeyHash: string): Promise<AuthenticatedUserRecord[]> {
+    const result = await pool.query(
+      `SELECT *
+       FROM users
+       WHERE license_key = $1
+       ORDER BY last_login DESC NULLS LAST, created_at DESC`,
+      [licenseKeyHash]
+    );
+    return result.rows.map(mapRecord);
+  }
+
   async getByHwidHash(hwidHash: string): Promise<AuthenticatedUserRecord | null> {
     const result = await pool.query("SELECT * FROM users WHERE hwid = $1 LIMIT 1", [hwidHash]);
     return result.rowCount ? mapRecord(result.rows[0]) : null;
@@ -261,6 +272,20 @@ export class UserService {
       [userId, deviceIdHash]
     );
     return Boolean(result.rowCount);
+  }
+
+  async getKnownDevicePublicKey(userId: string, deviceIdHash: string): Promise<string | null> {
+    const result = await pool.query(
+      `SELECT device_public_key
+       FROM sessions
+       WHERE user_id = $1
+         AND device_id_hash = $2
+         AND device_public_key IS NOT NULL
+       ORDER BY last_seen DESC
+       LIMIT 1`,
+      [userId, deviceIdHash]
+    );
+    return result.rowCount ? (result.rows[0].device_public_key as string | null) : null;
   }
 
   async clearSessionFields(userId: string): Promise<{ cleared: boolean }> {

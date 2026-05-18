@@ -99,6 +99,10 @@ public final class ClientTheme {
 
     public static String[] getRegularFontCandidates() {
         return switch (ThemeModule.getFontMode()) {
+            case CALIBRI -> new String[]{"C:\\Windows\\Fonts\\calibri.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"};
+            case TREBUCHET -> new String[]{"C:\\Windows\\Fonts\\trebuc.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\verdana.ttf"};
+            case CONSOLAS -> new String[]{"C:\\Windows\\Fonts\\consola.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"};
+            case GEORGIA -> new String[]{"C:\\Windows\\Fonts\\georgia.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"};
             case TAHOMA -> new String[]{"C:\\Windows\\Fonts\\tahoma.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"};
             case ARIAL -> new String[]{"C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\tahoma.ttf"};
             case VERDANA -> new String[]{"C:\\Windows\\Fonts\\verdana.ttf", "C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\arial.ttf"};
@@ -108,6 +112,10 @@ public final class ClientTheme {
 
     public static String[] getBoldFontCandidates() {
         return switch (ThemeModule.getFontMode()) {
+            case CALIBRI -> new String[]{"C:\\Windows\\Fonts\\calibrib.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"};
+            case TREBUCHET -> new String[]{"C:\\Windows\\Fonts\\trebucbd.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\verdanab.ttf"};
+            case CONSOLAS -> new String[]{"C:\\Windows\\Fonts\\consolab.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"};
+            case GEORGIA -> new String[]{"C:\\Windows\\Fonts\\georgiab.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"};
             case TAHOMA -> new String[]{"C:\\Windows\\Fonts\\tahomabd.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"};
             case ARIAL -> new String[]{"C:\\Windows\\Fonts\\arialbd.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\tahomabd.ttf"};
             case VERDANA -> new String[]{"C:\\Windows\\Fonts\\verdanab.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\arialbd.ttf"};

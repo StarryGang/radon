@@ -1,16 +1,14 @@
 package radon.auth.storage;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-import com.google.gson.reflect.TypeToken;
+import radon.auth.codec.AuthJsonCodec;
 import radon.auth.crypto.AesGcmCodec;
 import radon.auth.model.DeviceIdentity;
 import radon.auth.model.LocalAuthState;
+import radon.rt.B;
 
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import java.io.IOException;
-import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,8 +18,7 @@ import java.util.Base64;
 import java.util.List;
 
 public final class SecureStorageService {
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final Type LOG_LIST_TYPE = new TypeToken<List<String>>() {}.getType();
+    private static final AuthJsonCodec JSON = new AuthJsonCodec();
     private final AesGcmCodec codec = new AesGcmCodec();
     private final SecureRandom secureRandom = new SecureRandom();
     private final Path authDir;
@@ -57,7 +54,7 @@ public final class SecureStorageService {
 
         try {
             String decrypted = decryptStoredPayload(stateFile);
-            LocalAuthState parsed = GSON.fromJson(decrypted, LocalAuthState.class);
+            LocalAuthState parsed = JSON.parseLocalAuthState(decrypted);
             return parsed == null ? LocalAuthState.empty() : parsed;
         } catch (Exception ignored) {
             return LocalAuthState.empty();
@@ -67,7 +64,7 @@ public final class SecureStorageService {
     public LocalAuthState writeState(LocalAuthState state) {
         ensureDirectory();
         try {
-            String payload = GSON.toJson(state);
+            String payload = JSON.toJson(state);
             Files.writeString(stateFile, codec.encrypt(payload, deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return state;
         } catch (IOException exception) {
@@ -92,7 +89,7 @@ public final class SecureStorageService {
 
         try {
             String decrypted = decryptStoredPayload(deviceFile);
-            return GSON.fromJson(decrypted, DeviceIdentity.class);
+            return JSON.parseDeviceIdentity(decrypted);
         } catch (Exception ignored) {
             return null;
         }
@@ -101,10 +98,18 @@ public final class SecureStorageService {
     public DeviceIdentity writeDeviceIdentity(DeviceIdentity identity) {
         ensureDirectory();
         try {
-            Files.writeString(deviceFile, codec.encrypt(GSON.toJson(identity), deriveKey(storageSeed)), StandardCharsets.UTF_8);
+            Files.writeString(deviceFile, codec.encrypt(JSON.toJson(identity), deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return identity;
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to persist device identity", exception);
+        }
+    }
+
+    public void clearDeviceIdentity() {
+        ensureDirectory();
+        try {
+            Files.deleteIfExists(deviceFile);
+        } catch (IOException ignored) {
         }
     }
 
@@ -113,7 +118,7 @@ public final class SecureStorageService {
         List<String> entries = readLogs();
         entries.add(entry);
         try {
-            Files.writeString(logFile, codec.encrypt(GSON.toJson(entries), deriveKey(storageSeed)), StandardCharsets.UTF_8);
+            Files.writeString(logFile, codec.encrypt(JSON.toJson(entries), deriveKey(storageSeed)), StandardCharsets.UTF_8);
             return entries;
         } catch (IOException exception) {
             throw new IllegalStateException("Failed to persist auth log", exception);
@@ -128,7 +133,7 @@ public final class SecureStorageService {
 
         try {
             String decrypted = decryptStoredPayload(logFile);
-            List<String> parsed = GSON.fromJson(decrypted, LOG_LIST_TYPE);
+            List<String> parsed = JSON.parseLogList(decrypted);
             return parsed == null ? new ArrayList<>() : new ArrayList<>(parsed);
         } catch (Exception ignored) {
             return new ArrayList<>();
@@ -162,6 +167,9 @@ public final class SecureStorageService {
     private byte[] deriveKey(String seed) {
         try {
             byte[] salt = loadOrCreateSalt();
+            if (B.r()) {
+                return B.k(seed, salt);
+            }
             PBEKeySpec spec = new PBEKeySpec(seed.toCharArray(), salt, 120_000, 256);
             return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
         } catch (Exception exception) {

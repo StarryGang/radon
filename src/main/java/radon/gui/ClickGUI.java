@@ -24,10 +24,16 @@ import net.minecraft.client.util.InputUtil;
 import net.minecraft.text.Text;
 import net.minecraft.util.math.MathHelper;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.nanovg.NVGColor;
 import org.lwjgl.nanovg.NVGPaint;
-import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL11C;
+import org.lwjgl.opengl.GL13C;
+import org.lwjgl.opengl.GL15C;
+import org.lwjgl.opengl.GL20C;
+import org.lwjgl.opengl.GL30C;
 
+import java.awt.Color;
 import java.io.IOException;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
@@ -111,6 +117,17 @@ public final class ClickGUI extends Screen {
     private boolean positionsPersisted;
     private double frameDeltaMs = 16.0D;
     private ThemeModule.FontMode loadedFontMode;
+    private int previousGlProgram;
+    private int previousGlVertexArray;
+    private int previousGlArrayBuffer;
+    private int previousGlElementArrayBuffer;
+    private int previousGlActiveTexture;
+    private int previousGlTexture2D;
+    private boolean previousGlBlend;
+    private boolean previousGlCull;
+    private boolean previousGlDepth;
+    private boolean previousGlScissor;
+    private boolean previousGlStencil;
 
     public ClickGUI() {
         super(Text.literal("Radon ClickGUI"));
@@ -444,10 +461,13 @@ public final class ClickGUI extends Screen {
             return;
         }
 
+        captureGlState();
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         RenderSystem.disableCull();
         RenderSystem.disableDepthTest();
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
 
         nvgBeginFrame(vg, client.getWindow().getScaledWidth(), client.getWindow().getScaledHeight(),
                 (float) client.getWindow().getScaleFactor());
@@ -463,9 +483,10 @@ public final class ClickGUI extends Screen {
         }
 
         nvgEndFrame(vg);
+        GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-        RenderSystem.enableDepthTest();
-        RenderSystem.enableCull();
+        restoreGlState();
     }
 
     private void destroyNanoVG() {
@@ -795,6 +816,110 @@ public final class ClickGUI extends Screen {
         return fallback == null || fallback.isBlank() ? ("KEY " + keyCode) : fallback.toUpperCase();
     }
 
+    private void captureGlState() {
+        previousGlProgram = GL11C.glGetInteger(GL20C.GL_CURRENT_PROGRAM);
+        previousGlVertexArray = GL11C.glGetInteger(GL30C.GL_VERTEX_ARRAY_BINDING);
+        previousGlArrayBuffer = GL11C.glGetInteger(GL15C.GL_ARRAY_BUFFER_BINDING);
+        previousGlElementArrayBuffer = GL11C.glGetInteger(GL15C.GL_ELEMENT_ARRAY_BUFFER_BINDING);
+        previousGlActiveTexture = GL11C.glGetInteger(GL13C.GL_ACTIVE_TEXTURE);
+        GL13C.glActiveTexture(previousGlActiveTexture);
+        previousGlTexture2D = GL11C.glGetInteger(GL11C.GL_TEXTURE_BINDING_2D);
+        previousGlBlend = GL11C.glIsEnabled(GL11C.GL_BLEND);
+        previousGlCull = GL11C.glIsEnabled(GL11C.GL_CULL_FACE);
+        previousGlDepth = GL11C.glIsEnabled(GL11C.GL_DEPTH_TEST);
+        previousGlScissor = GL11C.glIsEnabled(GL11C.GL_SCISSOR_TEST);
+        previousGlStencil = GL11C.glIsEnabled(GL11C.GL_STENCIL_TEST);
+    }
+
+    private void restoreGlState() {
+        if (previousGlBlend) {
+            RenderSystem.enableBlend();
+        } else {
+            RenderSystem.disableBlend();
+        }
+
+        if (previousGlCull) {
+            RenderSystem.enableCull();
+        } else {
+            RenderSystem.disableCull();
+        }
+
+        if (previousGlDepth) {
+            RenderSystem.enableDepthTest();
+        } else {
+            RenderSystem.disableDepthTest();
+        }
+
+        if (previousGlScissor) {
+            GL11C.glEnable(GL11C.GL_SCISSOR_TEST);
+        } else {
+            GL11C.glDisable(GL11C.GL_SCISSOR_TEST);
+        }
+
+        if (previousGlStencil) {
+            GL11C.glEnable(GL11C.GL_STENCIL_TEST);
+        } else {
+            GL11C.glDisable(GL11C.GL_STENCIL_TEST);
+        }
+
+        GL20C.glUseProgram(previousGlProgram);
+        GL30C.glBindVertexArray(previousGlVertexArray);
+        GL15C.glBindBuffer(GL15C.GL_ARRAY_BUFFER, previousGlArrayBuffer);
+        GL15C.glBindBuffer(GL15C.GL_ELEMENT_ARRAY_BUFFER, previousGlElementArrayBuffer);
+        GL13C.glActiveTexture(previousGlActiveTexture);
+        GL11C.glBindTexture(GL11C.GL_TEXTURE_2D, previousGlTexture2D);
+    }
+
+    private boolean isThemeInteractiveNumberSetting(NumberSetting numberSetting) {
+        return numberSetting == ThemeModule.accentRed
+                || numberSetting == ThemeModule.accentGreen
+                || numberSetting == ThemeModule.accentBlue
+                || numberSetting == ThemeModule.surfaceAlpha;
+    }
+
+    private int getThemeSliderStartColor(NumberSetting numberSetting) {
+        Color accent = ClientTheme.getAccentColor();
+        if (numberSetting == ThemeModule.accentRed) {
+            return createArgb(120, 0, accent.getGreen(), accent.getBlue());
+        }
+        if (numberSetting == ThemeModule.accentGreen) {
+            return createArgb(120, accent.getRed(), 0, accent.getBlue());
+        }
+        if (numberSetting == ThemeModule.accentBlue) {
+            return createArgb(120, accent.getRed(), accent.getGreen(), 0);
+        }
+        return createArgb(60, accent.getRed(), accent.getGreen(), accent.getBlue());
+    }
+
+    private int getThemeSliderEndColor(NumberSetting numberSetting) {
+        Color accent = ClientTheme.getAccentColor();
+        if (numberSetting == ThemeModule.accentRed) {
+            return createArgb(255, 255, accent.getGreen(), accent.getBlue());
+        }
+        if (numberSetting == ThemeModule.accentGreen) {
+            return createArgb(255, accent.getRed(), 255, accent.getBlue());
+        }
+        if (numberSetting == ThemeModule.accentBlue) {
+            return createArgb(255, accent.getRed(), accent.getGreen(), 255);
+        }
+        return createArgb(255, accent.getRed(), accent.getGreen(), accent.getBlue());
+    }
+
+    private void setThemeSliderValue(NumberSetting numberSetting, double mouseX, double sliderX, double sliderWidth) {
+        double progress = clamp01((mouseX - sliderX) / sliderWidth);
+        double nextValue = numberSetting.getMin() + ((numberSetting.getMax() - numberSetting.getMin()) * progress);
+        numberSetting.getValue(nextValue);
+        ThemeModule.preset.setMode(ThemeModule.ThemePreset.CUSTOM);
+        ThemeModule.checkAndApplyPreset();
+    }
+
+    private int createArgb(int alpha, int red, int green, int blue) {
+        return ((MathHelper.clamp(alpha, 0, 255) & 0xFF) << 24)
+                | ((MathHelper.clamp(red, 0, 255) & 0xFF) << 16)
+                | ((MathHelper.clamp(green, 0, 255) & 0xFF) << 8)
+                | (MathHelper.clamp(blue, 0, 255) & 0xFF);
+    }
+
     private final class SettingRow {
         private final Panel parent;
         private final Setting setting;
@@ -822,22 +947,13 @@ public final class ClickGUI extends Screen {
             boolean hovered = hitTest(mouseX, mouseY);
             boolean active = parent.isSettingActive(setting);
             double effectiveHover = hovered ? Math.max(hoverProgress, 0.2D) : hoverProgress;
-            boolean lastVisibleRow = parent.isLastVisibleSettingRow(index, now);
-            double fillHeight = lastVisibleRow ? Math.max(0.0D, renderHeight - LAST_ROW_BOTTOM_GAP) : renderHeight;
-
             int backgroundColor = blend(0x00000000, MODULE_BG_HOVER, effectiveHover);
             if (active) {
                 backgroundColor = blend(backgroundColor, MODULE_BG_ENABLED, 0.9D);
             }
 
             if (((backgroundColor >>> 24) & 0xFF) > 0) {
-                if (lastVisibleRow) {
-                    fillRoundedRect(context, renderX, renderY, renderWidth, fillHeight,
-                            0.0D, 0.0D, PANEL_RADIUS - 1.0D, PANEL_RADIUS - 1.0D,
-                            applyAlpha(backgroundColor, panelAlpha));
-                } else {
-                    fillRect(context, renderX, renderY, renderWidth, fillHeight, applyAlpha(backgroundColor, panelAlpha));
-                }
+                fillRect(context, renderX, renderY, renderWidth, renderHeight, applyAlpha(backgroundColor, panelAlpha));
             }
 
             int textColor = blend(MODULE_TEXT_DISABLED, MODULE_TEXT_HOVER, effectiveHover);
@@ -857,6 +973,25 @@ public final class ClickGUI extends Screen {
             double valueWidth = getTextWidth(valueText, 8.0D, false, 0.0D);
             drawScaledText(context, valueText, renderX + renderWidth - valueWidth - 10.0D, renderY + 5.0D,
                     8.0D / 9.0D, applyAlpha(valueColor, panelAlpha));
+
+            if (setting instanceof NumberSetting numberSetting && isThemeInteractiveNumberSetting(numberSetting)) {
+                double sliderX = renderX + 10.0D;
+                double sliderWidth = renderWidth - 20.0D;
+                double sliderY = renderY + renderHeight - 4.0D;
+                double sliderHeight = 3.0D;
+                double progress = (numberSetting.getValue() - numberSetting.getMin())
+                        / (numberSetting.getMax() - numberSetting.getMin());
+                double knobX = sliderX + ((sliderWidth - 6.0D) * clamp01(progress));
+
+                fillRoundedRect(context, sliderX, sliderY, sliderWidth, sliderHeight,
+                        1.5D, 1.5D, 1.5D, 1.5D, applyAlpha(blend(MODULE_TOGGLE_OFF, PANEL_BORDER, 0.45D), panelAlpha));
+                fillHorizontalRoundedGradient(context, sliderX, sliderY, sliderWidth, sliderHeight,
+                        1.5D, 1.5D, 1.5D, 1.5D,
+                        applyAlpha(getThemeSliderStartColor(numberSetting), panelAlpha),
+                        applyAlpha(getThemeSliderEndColor(numberSetting), panelAlpha));
+                fillRoundedRect(context, knobX, sliderY - 2.0D, 6.0D, 7.0D,
+                        3.0D, 3.0D, 3.0D, 3.0D, applyAlpha(ClientTheme.getHeaderTextColor(), panelAlpha));
+            }
         }
 
         private boolean mouseClicked(double mouseX, int button) {
@@ -869,6 +1004,10 @@ public final class ClickGUI extends Screen {
             }
 
             if (setting instanceof NumberSetting numberSetting) {
+                if (isThemeInteractiveNumberSetting(numberSetting)) {
+                    setThemeSliderValue(numberSetting, mouseX, renderX + 10.0D, renderWidth - 20.0D);
+                    return true;
+                }
                 double delta = button == GLFW.GLFW_MOUSE_BUTTON_RIGHT ? -numberSetting.getFormat() : numberSetting.getFormat();
                 numberSetting.getValue(numberSetting.getValue() + delta);
                 return true;
@@ -1074,13 +1213,15 @@ public final class ClickGUI extends Screen {
                         settingRow.render(context, mouseX, mouseY, now, alpha);
                     }
                     endClip();
-                    fillRect(context, baseX + BODY_INSET, baseY + panelHeight - 3.0D, PANEL_WIDTH - (BODY_INSET * 2.0D), 2.0D,
-                            applyAlpha(PANEL_BACKGROUND, alpha));
                 }
 
                 drawRoundedOutline(context, baseX, baseY, PANEL_WIDTH, panelHeight,
                         PANEL_RADIUS, PANEL_RADIUS, PANEL_RADIUS, PANEL_RADIUS,
                         applyAlpha(PANEL_BORDER, alpha));
+                fillRoundedRect(context, baseX + BODY_INSET, baseY + panelHeight - 4.0D,
+                        PANEL_WIDTH - (BODY_INSET * 2.0D), 3.0D,
+                        0.0D, 0.0D, PANEL_RADIUS - 1.0D, PANEL_RADIUS - 1.0D,
+                        applyAlpha(PANEL_BACKGROUND, alpha));
                 return;
             }
 
@@ -1103,11 +1244,13 @@ public final class ClickGUI extends Screen {
             }
             endClip();
 
-            fillRect(context, baseX + BODY_INSET, baseY + panelHeight - 3.0D, PANEL_WIDTH - (BODY_INSET * 2.0D), 2.0D,
-                    applyAlpha(PANEL_BACKGROUND, alpha));
             drawRoundedOutline(context, baseX, baseY, PANEL_WIDTH, panelHeight,
                     PANEL_RADIUS, PANEL_RADIUS, PANEL_RADIUS, PANEL_RADIUS,
                     applyAlpha(PANEL_BORDER, alpha));
+            fillRoundedRect(context, baseX + BODY_INSET, baseY + panelHeight - 4.0D,
+                    PANEL_WIDTH - (BODY_INSET * 2.0D), 3.0D,
+                    0.0D, 0.0D, PANEL_RADIUS - 1.0D, PANEL_RADIUS - 1.0D,
+                    applyAlpha(PANEL_BACKGROUND, alpha));
         }
 
         private boolean mouseClicked(double mouseX, double mouseY, int button, long now) {
@@ -1521,8 +1664,6 @@ public final class ClickGUI extends Screen {
         private void render(DrawContext context, int mouseX, int mouseY, long now, double panelAlpha) {
             boolean hovered = hitTest(mouseX, mouseY);
             double effectiveHover = hovered ? Math.max(hoverProgress, 0.25D) : hoverProgress;
-            boolean lastVisibleRow = isLastVisibleRow(now);
-            double fillHeight = lastVisibleRow ? Math.max(0.0D, renderHeight - LAST_ROW_BOTTOM_GAP) : renderHeight;
             double enabledProgress = borderProgress;
 
             int textColor = blend(MODULE_TEXT_DISABLED, MODULE_TEXT_ENABLED, enabledProgress);
@@ -1542,13 +1683,7 @@ public final class ClickGUI extends Screen {
             }
 
             if (((backgroundColor >>> 24) & 0xFF) > 0) {
-                if (lastVisibleRow) {
-                    fillRoundedRect(context, renderX, renderY, renderWidth, fillHeight,
-                            0.0D, 0.0D, PANEL_RADIUS - 1.0D, PANEL_RADIUS - 1.0D,
-                            applyAlpha(backgroundColor, panelAlpha));
-                } else {
-                    fillRect(context, renderX, renderY, renderWidth, fillHeight, applyAlpha(backgroundColor, panelAlpha));
-                }
+                fillRect(context, renderX, renderY, renderWidth, renderHeight, applyAlpha(backgroundColor, panelAlpha));
             }
 
             drawScaledText(context, module.getName(), renderX + 10.0D, renderY + 4.0D, 8.0D / 9.0D, textColor);

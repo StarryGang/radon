@@ -24,7 +24,6 @@ def clean_file(filepath):
             f.write(cleaned)
 
 def main():
-    # ONLY JAVA FILES
     for root, dirs, files in os.walk('src'):
         for file in files:
             if file.endswith('.java'):

@@ -17,6 +17,7 @@ const logService = new LogService();
 const hwidService = new HWIDService();
 const webhookService = new WebhookService();
 const MONTHLY_DURATION_DAYS = 30;
+const TRIAL_DURATION_DAYS = 3;
 
 router.use(adminAuth);
 
@@ -39,6 +40,14 @@ const userLifecycleSchema = z.object({
   createdByDiscordId: z.string().min(1)
 });
 
+const trialRequestSchema = z.object({
+  discordId: z.string().min(1),
+  discordTag: z.string().min(1),
+  username: z.string().min(1),
+  createdByDiscordId: z.string().min(1),
+  note: z.string().trim().min(1).max(200).optional()
+});
+
 const redeemSchema = z.object({
   key: z.string().min(1),
   discordId: z.string().min(1),
@@ -57,6 +66,123 @@ async function buildUserAccessPayload(discordId: string) {
     ...userService.toUserData(user),
     plainKey: keyRecord ? keyService.toAdminView(keyRecord).plain_key : null,
     keyStatus: keyRecord ? (keyRecord.is_revoked ? "REVOKED" : keyRecord.is_used ? "USED" : "UNUSED") : "UNKNOWN"
+  };
+}
+
+function resolveRedeemLicenseUser(input: {
+  users: Awaited<ReturnType<UserService["listByLicenseKeyHash"]>>;
+  discordId: string;
+  activatedUserId: string | null;
+}) {
+  const { users, discordId, activatedUserId } = input;
+  if (!users.length) {
+    return null;
+  }
+
+  return [...users].sort((left, right) => {
+    const score = (user: (typeof users)[number]) => {
+      let value = 0;
+
+      if (user.discord_id === discordId) {
+        value += 1000;
+      } else if (!user.discord_id) {
+        value += 700;
+      }
+
+      if (activatedUserId && user.id === activatedUserId) {
+        value += 120;
+      }
+
+      if (!user.is_banned) {
+        value += 50;
+      } else {
+        value -= 500;
+      }
+
+      if (!user.expiry || user.expiry.getTime() > Date.now()) {
+        value += 25;
+      } else {
+        value -= 100;
+      }
+
+      value += Math.min(user.login_count, 20);
+      if (user.last_login) {
+        value += 10;
+      }
+
+      return value;
+    };
+
+    const rightScore = score(right);
+    const leftScore = score(left);
+    if (rightScore !== leftScore) {
+      return rightScore - leftScore;
+    }
+
+    const rightLastLogin = right.last_login?.getTime() ?? 0;
+    const leftLastLogin = left.last_login?.getTime() ?? 0;
+    if (rightLastLogin !== leftLastLogin) {
+      return rightLastLogin - leftLastLogin;
+    }
+
+    return (right.created_at?.getTime() ?? 0) - (left.created_at?.getTime() ?? 0);
+  })[0];
+}
+
+async function provisionAssignedLicense(input: {
+  discordId: string;
+  discordTag: string;
+  username: string;
+  rank: Rank;
+  type: KeyType;
+  durationDays: number | null;
+  createdByDiscordId: string;
+  note?: string;
+}) {
+  const existing = await userService.getByDiscordId(input.discordId);
+  if (existing?.is_banned) {
+    return { ok: false as const, code: "BANNED", message: existing.ban_reason ?? "This user is banned", status: 403 };
+  }
+
+  if (existing?.license_key) {
+    return {
+      ok: false as const,
+      code: "ACCOUNT_ALREADY_LINKED",
+      message: "This Discord account is already linked to a license",
+      status: 409
+    };
+  }
+
+  const generated = await keyService.generateKeys(
+    input.rank,
+    input.type,
+    input.durationDays,
+    1,
+    input.createdByDiscordId
+  );
+
+  const plainKey = generated.keys[0];
+  await keyService.assignKey(plainKey, input.discordId, input.username);
+
+  let user = await userService.createAssignedUser({
+    discordId: input.discordId,
+    discordTag: input.discordTag,
+    username: input.username,
+    rank: input.rank,
+    keyType: input.type,
+    expiry: null,
+    licenseKeyHash: hashLicenseKey(plainKey)
+  });
+
+  if (input.note) {
+    user = await userService.addNote(input.discordId, input.note) ?? user;
+  }
+
+  return {
+    ok: true as const,
+    plainKey,
+    durationDays: generated.durationDays,
+    user
   };
 }
 
@@ -83,30 +209,64 @@ router.post("/adduser", async (request, response) => {
     return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
   }
 
-  const generated = await keyService.generateKeys(
-    parsed.data.rank,
-    parsed.data.type,
-    parsed.data.type === KeyType.LIFETIME ? null : MONTHLY_DURATION_DAYS,
-    1,
-    parsed.data.createdByDiscordId
-  );
-
-  const plainKey = generated.keys[0];
-  await keyService.assignKey(plainKey, parsed.data.discordId, parsed.data.username);
-  const user = await userService.createAssignedUser({
+  const provisioned = await provisionAssignedLicense({
     discordId: parsed.data.discordId,
     discordTag: parsed.data.discordTag,
     username: parsed.data.username,
     rank: parsed.data.rank,
-    keyType: parsed.data.type,
-    expiry: null,
-    licenseKeyHash: hashLicenseKey(plainKey)
+    type: parsed.data.type,
+    durationDays: parsed.data.type === KeyType.LIFETIME ? null : MONTHLY_DURATION_DAYS,
+    createdByDiscordId: parsed.data.createdByDiscordId
   });
 
+  if (!provisioned.ok) {
+    return respondError(response, provisioned.code, provisioned.message, provisioned.status);
+  }
+
   return respondOk(response, {
-    key: plainKey,
-    user: userService.toUserData(user)
+    key: provisioned.plainKey,
+    user: userService.toUserData(provisioned.user)
   }, "USER_ADDED");
+});
+
+router.post("/trial", async (request, response) => {
+  const parsed = trialRequestSchema.safeParse(request.body);
+  if (!parsed.success) {
+    return respondError(response, "BAD_REQUEST", parsed.error.message, 400);
+  }
+
+  const note = `[TRIAL] ${parsed.data.note?.trim() || `3-day media trial issued by ${parsed.data.createdByDiscordId}`}`;
+  const provisioned = await provisionAssignedLicense({
+    discordId: parsed.data.discordId,
+    discordTag: parsed.data.discordTag,
+    username: parsed.data.username,
+    rank: Rank.USER,
+    type: KeyType.MONTHLY,
+    durationDays: TRIAL_DURATION_DAYS,
+    createdByDiscordId: parsed.data.createdByDiscordId,
+    note
+  });
+
+  if (!provisioned.ok) {
+    return respondError(response, provisioned.code, provisioned.message, provisioned.status);
+  }
+
+  await webhookService.sendAudit({
+    title: "Trial Issued",
+    color: 0x57F287,
+    fields: [
+      { name: "User", value: `${parsed.data.username} (${parsed.data.discordId})`, inline: false },
+      { name: "Duration", value: `${TRIAL_DURATION_DAYS} days`, inline: true },
+      { name: "Granted By", value: parsed.data.createdByDiscordId, inline: true },
+      { name: "Note", value: parsed.data.note?.trim() || "No staff note provided.", inline: false }
+    ]
+  }).catch(() => undefined);
+
+  return respondOk(response, {
+    key: provisioned.plainKey,
+    trialDays: TRIAL_DURATION_DAYS,
+    user: userService.toUserData(provisioned.user)
+  }, "TRIAL_ISSUED");
 });
 
 router.post("/redeem", async (request, response) => {
@@ -134,7 +294,11 @@ router.post("/redeem", async (request, response) => {
     return respondError(response, "ACCOUNT_ALREADY_LINKED", "Your Discord account is already linked to a different license", 409);
   }
 
-  const existingByLicense = await userService.getByLicenseKeyHash(key.key_hash);
+  const existingByLicense = resolveRedeemLicenseUser({
+    users: await userService.listByLicenseKeyHash(key.key_hash),
+    discordId: parsed.data.discordId,
+    activatedUserId: key.activated_by_user_id
+  });
   if (existingByLicense?.discord_id && existingByLicense.discord_id !== parsed.data.discordId) {
     return respondError(response, "KEY_ALREADY_CLAIMED", "This key is already linked to another Discord account", 409);
   }

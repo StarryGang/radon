@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
-import { AuthState, type AuthResult, type KeyType, type ValidationResult } from "../models/contracts.js";
-import { getIpPrefix, hashDeviceId, hashHwid, hashIp, hashIpPrefix, hashSessionToken, hwidPrefix, normalizeLicenseKey } from "../utils/crypto.js";
+import { AuthState, type AuthResult, type AuthenticatedUserRecord, type KeyType, type ValidationResult } from "../models/contracts.js";
+import { hashDeviceId, hashHwid, hashIp, hashIpPrefix, hashSessionToken, hwidPrefix, normalizeLicenseKey } from "../utils/crypto.js";
 import { AuthChallengeService } from "./AuthChallengeService.js";
 import { DeviceProofService } from "./DeviceProofService.js";
 import { HWIDService } from "./HWIDService.js";
@@ -31,6 +31,14 @@ export class AuthService {
     private readonly deviceProofService = new DeviceProofService(),
     private readonly authChallengeService = new AuthChallengeService()
   ) {}
+
+  private hiddenNetworkField(): { name: string; value: string; inline: boolean } {
+    return {
+      name: "IP",
+      value: "Hidden in private auth logs",
+      inline: true
+    };
+  }
 
   async activate(
     licenseKey: string,
@@ -67,10 +75,25 @@ export class AuthService {
       return this.failure(INVALID_KEY, "License key is invalid");
     }
 
-    const boundUser = await this.userService.getByLicenseKeyHash(keyRecord.key_hash);
+    const licenseUsers = await this.userService.listByLicenseKeyHash(keyRecord.key_hash);
+    const boundUser = this.resolveLicenseUser(
+      licenseUsers,
+      hwidHash,
+      keyRecord.assigned_discord_id,
+      keyRecord.activated_by_user_id
+    );
     if (boundUser?.is_banned) {
       await this.logService.write(boundUser.id, hwidHash, ipHash, "FAIL", BANNED, boundUser.ban_reason ?? "User is banned", ipPrefixHash);
       return this.failure(BANNED, boundUser.ban_reason ?? "Access blocked");
+    }
+
+    const knownDevicePublicKey = boundUser
+      ? await this.userService.getKnownDevicePublicKey(boundUser.id, deviceIdHash)
+      : null;
+
+    if (knownDevicePublicKey && knownDevicePublicKey !== devicePublicKey) {
+      await this.logService.write(boundUser!.id, hwidHash, ipHash, "FAIL", INVALID_HWID, "Device public key mismatch", ipPrefixHash);
+      return this.failure(INVALID_HWID, "Secure device verification failed");
     }
 
     if (boundUser?.hwid && boundUser.hwid !== hwidHash && !(await this.userService.hasKnownDevice(boundUser.id, deviceIdHash))) {
@@ -161,7 +184,7 @@ export class AuthService {
         { name: "Rank", value: activatedUser.rank, inline: true },
         { name: "Type", value: activatedUser.key_type, inline: true },
         { name: "HWID", value: hwidPrefix(hwidHash), inline: true },
-        { name: "IP Prefix", value: getIpPrefix(ip), inline: true }
+        this.hiddenNetworkField()
       ]
     }).catch(() => undefined);
 
@@ -322,7 +345,7 @@ export class AuthService {
       fields: [
         { name: "Key", value: payload.keyAttempted ?? "unknown", inline: false },
         { name: "HWID", value: hwidPrefix(hwidHash), inline: true },
-        { name: "IP Prefix", value: getIpPrefix(payload.ip), inline: true },
+        this.hiddenNetworkField(),
         { name: "Reason", value: payload.message ?? payload.type, inline: false }
       ]
     });
@@ -479,5 +502,78 @@ export class AuthService {
       expiry: null,
       sessionId: null
     };
+  }
+
+  private resolveLicenseUser(
+    users: AuthenticatedUserRecord[],
+    incomingHwidHash: string,
+    assignedDiscordId: string | null,
+    activatedUserId: string | null
+  ): AuthenticatedUserRecord | null {
+    if (!users.length) {
+      return null;
+    }
+
+    return [...users].sort((left, right) => {
+      const scoreDelta = this.scoreLicenseUser(right, incomingHwidHash, assignedDiscordId, activatedUserId)
+        - this.scoreLicenseUser(left, incomingHwidHash, assignedDiscordId, activatedUserId);
+      if (scoreDelta !== 0) {
+        return scoreDelta;
+      }
+
+      const rightLastLogin = right.last_login?.getTime() ?? 0;
+      const leftLastLogin = left.last_login?.getTime() ?? 0;
+      if (rightLastLogin !== leftLastLogin) {
+        return rightLastLogin - leftLastLogin;
+      }
+
+      return (right.created_at?.getTime() ?? 0) - (left.created_at?.getTime() ?? 0);
+    })[0];
+  }
+
+  private scoreLicenseUser(
+    user: AuthenticatedUserRecord,
+    incomingHwidHash: string,
+    assignedDiscordId: string | null,
+    activatedUserId: string | null
+  ): number {
+    let score = 0;
+
+    if (user.hwid === incomingHwidHash) {
+      score += 1000;
+    } else if (!user.hwid) {
+      score += 800;
+    }
+
+    if (assignedDiscordId && user.discord_id === assignedDiscordId) {
+      score += 200;
+    }
+
+    if (activatedUserId && user.id === activatedUserId) {
+      score += 120;
+    }
+
+    if (user.discord_id) {
+      score += 25;
+    }
+
+    if (!user.is_banned) {
+      score += 50;
+    } else {
+      score -= 500;
+    }
+
+    if (!user.expiry || user.expiry.getTime() > Date.now()) {
+      score += 25;
+    } else {
+      score -= 100;
+    }
+
+    score += Math.min(user.login_count, 20);
+    if (user.last_login) {
+      score += 10;
+    }
+
+    return score;
   }
 }

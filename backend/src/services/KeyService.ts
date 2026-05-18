@@ -34,7 +34,7 @@ export class KeyService {
     createdByDiscordId: string
   ): Promise<KeyResult> {
     const keys: string[] = [];
-    const resolvedDurationDays = keyType === "LIFETIME" ? null : 30;
+    const resolvedDurationDays = keyType === "LIFETIME" ? null : (durationDays ?? 30);
 
     for (let index = 0; index < quantity; index += 1) {
       const plainKey = generateLicenseKey();

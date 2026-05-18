@@ -37,6 +37,12 @@ type RedeemResponse = {
   alreadyActivated: boolean;
 };
 
+type ProvisionedAccessResponse = {
+  key: string;
+  user: RadonUserData;
+  trialDays?: number;
+};
+
 type DownloadAccessResult = {
   ok: boolean;
   user: RadonUserData | null;
@@ -51,6 +57,14 @@ type RadonKeyRow = {
   assigned_discord_id?: string | null;
   assigned_username?: string | null;
   created_at?: string | number | null;
+};
+
+type AlertLogRow = {
+  action?: string;
+  result?: string;
+  reason?: string;
+  timestamp?: string | number | null;
+  hwid_hash?: string | null;
 };
 
 type BotReplyOptions = InteractionReplyOptions & {
@@ -150,6 +164,10 @@ export class BotCommandHandler {
       case "adduser":
         await this.requireStaff(interaction, config, false);
         await this.handleAddUser(interaction);
+        break;
+      case "trial":
+        await this.requireStaff(interaction, config, false);
+        await this.handleTrial(interaction);
         break;
       case "removeuser":
         await this.requireStaff(interaction, config, false);
@@ -303,7 +321,7 @@ export class BotCommandHandler {
         break;
       case "alertlog":
         await this.requireStaff(interaction, config, true);
-        await this.handleSimpleGet(interaction, `/alerts?limit=${interaction.options.getInteger("limit") ?? 20}`, "Recent Alerts");
+        await this.handleAlertLog(interaction);
         break;
       case "activity":
         await this.requireStaff(interaction, config, true);
@@ -442,7 +460,7 @@ export class BotCommandHandler {
     const data = result.data;
     const embed = this.embed(hwidOnly ? "HWID Check" : "User Info", `${user.tag}`, 0x5865F2)
       .addFields(
-        { name: "Plan", value: this.formatPlanLabel(data.keyType), inline: true },
+        { name: "Plan", value: this.formatPlanLabel(data.keyType, data.expiry), inline: true },
         { name: "Expiry", value: this.formatExpiry(data), inline: true },
         { name: "Status", value: this.resolveAccessStatus(data), inline: true },
         { name: "HWID", value: data.hwid || "Unbound", inline: true },
@@ -473,7 +491,7 @@ export class BotCommandHandler {
     const staffCommands = [
       "`/users` browse users with filters",
       "`/lookup` and `/userinfo` inspect a user",
-      "`/genkey`, `/adduser`, `/addtime` manage access",
+      "`/genkey`, `/adduser`, `/trial`, `/addtime` manage access",
       "`/jarlink`, `/config`, `/reload` manage bot setup",
       "`/stats`, `/botstatus`, `/alertlog`, `/activity` review system health"
     ];
@@ -528,7 +546,7 @@ export class BotCommandHandler {
     const user = result.data;
     const embed = this.embed("My Access", `${interaction.user.tag}`, 0x57F287)
       .addFields(
-        { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
+        { name: "Plan", value: this.formatPlanLabel(user.keyType, user.expiry), inline: true },
         { name: "Expiry", value: this.formatExpiry(user), inline: true },
         { name: "Status", value: this.resolveAccessStatus(user), inline: true },
         { name: "Key", value: this.formatPlainKey(user.plainKey), inline: false },
@@ -560,7 +578,7 @@ export class BotCommandHandler {
     const embed = this.embed("My Key", `${interaction.user.tag}`, 0x57F287)
       .addFields(
         { name: "Key", value: this.formatPlainKey(user.plainKey), inline: false },
-        { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
+        { name: "Plan", value: this.formatPlanLabel(user.keyType, user.expiry), inline: true },
         { name: "Expiry", value: this.formatExpiry(user), inline: true },
         { name: "Status", value: this.resolveAccessStatus(user), inline: true }
       );
@@ -588,7 +606,7 @@ export class BotCommandHandler {
     const isExpired = user.keyType !== "LIFETIME" && !!user.expiry && user.expiry <= Date.now();
     const embed = this.embed("My Plan", `${interaction.user.tag}`, isExpired ? 0xED4245 : 0x57F287)
       .addFields(
-        { name: "Plan", value: this.formatPlanLabel(user.keyType), inline: true },
+        { name: "Plan", value: this.formatPlanLabel(user.keyType, user.expiry), inline: true },
         { name: "Expiry", value: this.formatExpiry(user), inline: true },
         { name: "Status", value: isExpired ? "Expired" : "Active", inline: true },
         { name: "Key Status", value: user.keyStatus ?? "UNKNOWN", inline: true }
@@ -771,7 +789,7 @@ export class BotCommandHandler {
     const planText = this.formatExpiry(access.user);
     const embed = this.embed("Download Ready", "Use the button below to download the current approved client jar.", 0x57F287)
       .addFields(
-        { name: "Plan", value: this.formatPlanLabel(access.user.keyType), inline: true },
+        { name: "Plan", value: this.formatPlanLabel(access.user.keyType, access.user.expiry), inline: true },
         { name: "Expiry", value: planText, inline: true }
       );
 
@@ -852,7 +870,7 @@ export class BotCommandHandler {
           embeds: [
             this.embed(
               "Key Redeemed",
-              `${interaction.user} redeemed ${this.formatPlanLabel(result.data.keyType)} access.`,
+              `${interaction.user} redeemed ${this.formatPlanLabel(result.data.keyType, result.data.user?.expiry)} access.`,
               0x57F287
             )
           ]
@@ -860,7 +878,7 @@ export class BotCommandHandler {
       }
     }
 
-    const planText = this.formatPlanLabel(result.data.keyType);
+    const planText = this.formatPlanLabel(result.data.keyType, result.data.user?.expiry);
 
     const embed = this.embed("Redeemed", `Your key is now linked to this Discord account.`, 0x57F287)
       .addFields(
@@ -888,7 +906,7 @@ export class BotCommandHandler {
   private async handleAddUser(interaction: ChatInputCommandInteraction): Promise<void> {
     const user = this.requiredUser(interaction, "user");
     const type = interaction.options.getString("type", true);
-    const result = await this.apiClient.adminPost<{ key: string; user: RadonUserData }>("/adduser", {
+    const result = await this.apiClient.adminPost<ProvisionedAccessResponse>("/adduser", {
       discordId: user.id,
       discordTag: user.tag,
       username: user.username,
@@ -896,25 +914,82 @@ export class BotCommandHandler {
       createdByDiscordId: interaction.user.id
     });
 
+    await this.handleProvisionAccessGrant(
+      interaction,
+      result,
+      user,
+      "Add user failed",
+      "User Added",
+      `${interaction.user.tag} created access for ${user.tag}.`,
+      "Radon access has been created for you."
+    );
+  }
+
+  private async handleTrial(interaction: ChatInputCommandInteraction): Promise<void> {
+    const user = this.requiredUser(interaction, "user");
+    const note = interaction.options.getString("note")?.trim() || undefined;
+    const result = await this.apiClient.adminPost<ProvisionedAccessResponse>("/trial", {
+      discordId: user.id,
+      discordTag: user.tag,
+      username: user.username,
+      note,
+      createdByDiscordId: interaction.user.id
+    });
+
+    await this.handleProvisionAccessGrant(
+      interaction,
+      result,
+      user,
+      "Trial issue failed",
+      "Trial Issued",
+      `${interaction.user.tag} issued a 3-day trial to ${user.tag}.`,
+      "Your 3-day Radon trial has been created."
+    );
+  }
+
+  private async handleProvisionAccessGrant(
+    interaction: ChatInputCommandInteraction,
+    result: ApiEnvelope<ProvisionedAccessResponse>,
+    user: ReturnType<BotCommandHandler["requiredUser"]>,
+    failureTitle: string,
+    logTitle: string,
+    logDescription: string,
+    dmLead: string
+  ): Promise<void> {
     if (!result.success || !result.data) {
-      await interaction.reply({ ephemeral: true, embeds: [this.embed("Add user failed", result.error ?? "Unknown error", 0xED4245)] });
+      await interaction.reply({ ephemeral: true, embeds: [this.embed(failureTitle, result.error ?? "Unknown error", 0xED4245)] });
       return;
     }
 
+    const dmMessage = this.buildProvisionedAccessMessage(dmLead, result.data);
     try {
-      await user.send(`Radon access has been created for you.\nKey: \`${result.data.key}\`\nPlan: ${this.formatPlanLabel(result.data.user.keyType)}`);
+      await user.send(dmMessage);
       await this.sendGuildLog(
         interaction.guild,
         this.currentConfig ?? await this.runtimeConfig.load(),
-        this.embed("User Added", `${interaction.user.tag} created access for ${user.tag}.`, 0x57F287)
+        this.embed(logTitle, logDescription, 0x57F287)
       );
-      await interaction.reply({ ephemeral: true, embeds: [this.embed("User added", `Key sent to ${user.tag}`, 0x57F287)] });
+      await interaction.reply({ ephemeral: true, embeds: [this.embed(logTitle, `Key sent to ${user.tag}`, 0x57F287)] });
     } catch {
       await interaction.reply({
         ephemeral: true,
-        embeds: [this.embed("User added", `DM failed, key for ${user.tag}: \`${result.data.key}\``, 0xFEE75C)]
+        embeds: [this.embed(logTitle, `DM failed, key for ${user.tag}: \`${result.data.key}\``, 0xFEE75C)]
       });
     }
+  }
+
+  private buildProvisionedAccessMessage(lead: string, data: ProvisionedAccessResponse): string {
+    const lines = [
+      lead,
+      `Key: \`${data.key}\``,
+      `Plan: ${this.formatPlanLabel(data.user.keyType, data.user.expiry, data.trialDays)}`
+    ];
+
+    if (data.trialDays) {
+      lines.push(`Trial Length: ${data.trialDays} days`);
+    }
+
+    return lines.join("\n");
   }
 
   private async handleNotes(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -1048,6 +1123,21 @@ export class BotCommandHandler {
     await interaction.reply({ ephemeral: true, embeds: [embed] });
   }
 
+  private async handleAlertLog(interaction: ChatInputCommandInteraction): Promise<void> {
+    const limit = interaction.options.getInteger("limit") ?? 20;
+    const result = await this.apiClient.adminGet<AlertLogRow[]>(`/alerts?limit=${limit}`);
+    if (!result.success || !result.data) {
+      await interaction.reply({ ephemeral: true, embeds: [this.embed("Alerts unavailable", result.error ?? "Unknown error", 0xED4245)] });
+      return;
+    }
+
+    const lines = result.data.map((row) => this.formatAlertLogLine(row)).slice(0, limit);
+    await interaction.reply({
+      ephemeral: true,
+      embeds: [this.embed("Recent Alerts", lines.length ? lines.join("\n") : "No recent alerts.", 0x5865F2)]
+    });
+  }
+
   private async handleBotStatus(interaction: ChatInputCommandInteraction): Promise<void> {
     const status = await this.apiClient.publicGet<{ salt: string; environment: string; activeSessionCount: number }>("/auth/status");
     const health = await this.apiClient.publicGet<{ status: string; db: string }>("/health");
@@ -1087,7 +1177,6 @@ export class BotCommandHandler {
         await target.send(message);
         delivered += 1;
       } catch {
-        // Skip unreachable users.
       }
     }
 
@@ -1220,8 +1309,22 @@ export class BotCommandHandler {
     return new Date(data.expiry).toISOString().slice(0, 10);
   }
 
-  private formatPlanLabel(keyType: RadonUserData["keyType"]): string {
-    return keyType === "LIFETIME" ? "Lifetime" : "Monthly (30 days)";
+  private formatPlanLabel(keyType: RadonUserData["keyType"], expiry?: number | null, explicitDays?: number): string {
+    if (keyType === "LIFETIME") {
+      return "Lifetime";
+    }
+
+    if (explicitDays && explicitDays > 0) {
+      return `Monthly (${explicitDays} days)`;
+    }
+
+    if (expiry) {
+      const remainingMs = expiry - Date.now();
+      const remainingDays = Math.max(1, Math.ceil(remainingMs / 86_400_000));
+      return `Monthly (${remainingDays} day${remainingDays === 1 ? "" : "s"} left)`;
+    }
+
+    return "Monthly (30 days)";
   }
 
   private resolveAccessStatus(user: RadonUserData): string {
@@ -1255,7 +1358,28 @@ export class BotCommandHandler {
   private formatUserListLine(user: RadonUserData): string {
     const expiry = this.formatExpiry(user);
     const identity = user.discordId ? `<@${user.discordId}>` : user.username;
-    return `${identity} | ${this.formatPlanLabel(user.keyType)} | ${expiry} | logins=${user.loginCount}`;
+    return `${identity} | ${this.formatPlanLabel(user.keyType, user.expiry)} | ${expiry} | logins=${user.loginCount}`;
+  }
+
+  private formatAlertLogLine(row: AlertLogRow): string {
+    const timestamp = this.formatLogTimestamp(row.timestamp);
+    const result = row.result ?? row.action ?? "UNKNOWN";
+    const reason = row.reason ?? "No reason provided";
+    const hwid = row.hwid_hash ? `${String(row.hwid_hash).slice(0, 12)}...` : "unknown";
+    return `\`${timestamp}\` | \`${result}\` | hwid \`${hwid}\` | ip hidden | ${reason}`;
+  }
+
+  private formatLogTimestamp(value: string | number | null | undefined): string {
+    if (value === null || value === undefined) {
+      return "unknown";
+    }
+
+    const date = typeof value === "number" ? new Date(value) : new Date(String(value));
+    if (Number.isNaN(date.getTime())) {
+      return "unknown";
+    }
+
+    return date.toISOString().replace("T", " ").slice(0, 16);
   }
 
   private formatPlainKey(value: string | null | undefined): string {
